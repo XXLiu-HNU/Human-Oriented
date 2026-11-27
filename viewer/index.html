@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#102326">
+  <title>点云沙盘 · PICO 4 Ultra</title>
+  <link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css">
+  <script type="importmap">{"imports":{"three":"/lib/three.module.js"}}</script>
+</head>
+<body>
+  <header><h1><span class="mark" aria-hidden="true"></span> 点云沙盘</h1><span class="device">PICO 4 Ultra</span></header>
+  <main>
+    <section id="stage" aria-label="三维点云预览">
+      <div class="scene-label"><i></i> 三维预览</div>
+      <div class="tools"><button id="reset" title="恢复初始视角">复位视角</button></div>
+      <div class="hint">拖动旋转 · 滚轮或双指缩放</div>
+      <div class="height-key" aria-label="点云高度：低处青蓝，高处浅绿"><span>低</span><b></b><span>高</span></div>
+    </section>
+    <section class="panel">
+      <div class="file"><span class="kicker">当前点云</span><h2 id="name">正在打开样例…</h2><p id="stats" aria-live="polite"></p></div>
+      <div class="actions"><label class="density">点大小<input id="size" type="range" min="65" max="180" value="100" aria-label="点大小"></label><label class="open">打开 PCD<input id="file" type="file" accept=".pcd,application/octet-stream"></label>
+        <button id="enter" class="primary" disabled>进入悬浮模式 <span aria-hidden="true">↗</span></button></div>
+      <p id="message" role="status"></p><p id="xr-info"></p>
+    </section>
+  </main>
+  <script type="module" src="/main.mjs"></script>
+</body>
+</html>
