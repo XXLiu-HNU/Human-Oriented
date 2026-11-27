@@ -125,5 +125,5 @@ export function parsePCD(input) {
     brightness[i] = Number.isFinite(brightness[i]) && maxI > minI
       ? Math.min(1, Math.max(0, (brightness[i] - minI) / (maxI - minI))) : 0.75;
   }
-  return {positions, brightness: brightness.subarray(0, count), count, extent, encoding};
+  return {positions, center: mid, sourceXYZ: raw.subarray(0, count * 3), brightness: brightness.subarray(0, count), count, extent, encoding};
 }

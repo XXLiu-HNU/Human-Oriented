@@ -1,4 +1,7 @@
-import {Vector3, MathUtils} from 'three';
+import {Matrix4, Vector3, MathUtils} from 'three';
+
+export const MIN_SCALE = 0.4;
+export const MAX_SCALE = 8;
 
 export function isHandInput(source) {
   return !!source.hand || !!source.profiles?.some(profile => /(^|-)hands?(-|$)/.test(profile));
@@ -12,10 +15,19 @@ export function readInput(source, frame, space, state, selected = false) {
       return joint && frame.getJointPose?.(joint, space)?.transform.position;
     };
     const thumb = tip('thumb-tip'), index = tip('index-finger-tip');
+    if (index && !thumb) {
+      state.position.copy(index);
+      state.indexTip?.copy(index);
+      state.pressed = false;
+      state.pinchProgress = 0;
+      return true;
+    }
     if (thumb && index) {
       state.position.addVectors(thumb, index).multiplyScalar(.5);
-      const gap = Math.hypot(thumb.x-index.x, thumb.y-index.y, thumb.z-index.z);
+      if (state.indexTip) state.indexTip.copy(index);
+      const gap = Math.hypot(thumb.x - index.x, thumb.y - index.y, thumb.z - index.z);
       state.pressed = gap < (state.pressed ? .035 : .022);
+      state.pinchProgress = state.pressed ? 1 : MathUtils.clamp(1 - (gap - .022) / .058, 0, 1);
       return true;
     }
   } else {
@@ -25,10 +37,12 @@ export function readInput(source, frame, space, state, selected = false) {
       state.position.copy(pose.transform.position);
       state.pressed = isHandInput(source) ? selected :
         selected || (source.gamepad?.mapping === 'xr-standard' && !!source.gamepad.buttons[1]?.pressed);
+      state.pinchProgress = state.pressed ? 1 : 0;
       return true;
     }
   }
   state.pressed = false;
+  state.pinchProgress = 0;
   return false;
 }
 
@@ -69,7 +83,7 @@ export class TableGesture {
     if (!both) return;
     if (this.startSpan < .045) this.startSpan = span;
     if (this.startSpan >= .045) {
-      this.table.scale.setScalar(MathUtils.clamp(this.startScale * span / this.startSpan, .4, 3));
+      this.table.scale.setScalar(MathUtils.clamp(this.startScale * span / this.startSpan, MIN_SCALE, MAX_SCALE));
     }
     // A vertical or coincident pair has no reliable heading.
     if (horizontal < .045) {
@@ -80,4 +94,31 @@ export class TableGesture {
       this.hasAngle = true;
     } else this.table.rotation.y = this.startYaw + angle - this.startAngle;
   }
+}
+
+// Geometry is centered and normalized; the index still identifies the source PCD sample.
+// The sandtable uses uniform scaling. Work in its local coordinates once per click.
+export function pickCloudPoint(points, worldRay, tolerance) {
+  points.updateWorldMatrix(true, false);
+  const ray = worldRay.clone().applyMatrix4(new Matrix4().copy(points.matrixWorld).invert());
+  const radius = tolerance / points.getWorldScale(new Vector3()).x;
+  const positions = points.geometry.attributes.position;
+  const offset = new Vector3();
+  let index = -1, nearestDepth = Infinity;
+  for (let i = 0; i < positions.count; i++) {
+    offset.fromBufferAttribute(positions, i).sub(ray.origin);
+    const depth = offset.dot(ray.direction);
+    if (depth <= 0 || depth >= nearestDepth) continue;
+    if (offset.lengthSq() - depth * depth <= radius * radius) {
+      index = i;
+      nearestDepth = depth;
+    }
+  }
+  return index;
+}
+
+// Invert the centering, Z-up to Y-up change and normalization used for rendering.
+export function worldToPCD(points, worldPosition, center, displayScale, result) {
+  points.worldToLocal(result.copy(worldPosition)).divideScalar(displayScale);
+  return result.set(center[0] + result.x, center[1] - result.z, center[2] + result.y);
 }

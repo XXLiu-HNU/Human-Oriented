@@ -10,7 +10,7 @@ const routes = new Map(Object.entries({
   '/lib/OrbitControls.js': 'node_modules/three/examples/jsm/controls/OrbitControls.js',
   '/maps/field-20261127.pcd': 'maps/field-20261127.pcd'
 }));
-for (const path of ['main.mjs','worker.mjs','pcd.mjs','manipulation.mjs','xr-input.mjs','sandtable.mjs','style.css']) routes.set('/' + path, 'viewer/' + path);
+for (const path of ['main.mjs','worker.mjs','pcd.mjs','manipulation.mjs','xr-input.mjs','xr-ui.mjs','sandtable.mjs','style.css']) routes.set('/' + path, 'viewer/' + path);
 const mime = {html: 'text/html; charset=utf-8', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css'};
 const port = Number(process.env.PORT || 8765);
 const server = createServer(async (req, res) => {

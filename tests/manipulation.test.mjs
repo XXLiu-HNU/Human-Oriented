@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Group, Vector3} from 'three';
-import {TableGesture, readInput, isHandInput} from '../viewer/manipulation.mjs';
+import {TableGesture, readInput, isHandInput, MAX_SCALE} from '../viewer/manipulation.mjs';
 
 const at = (x, y=0, z=0) => new Vector3(x,y,z);
 const close = (v, n) => assert.ok(Math.abs(v-n) < 1e-6, `${v} ≠ ${n}`);
@@ -28,7 +28,7 @@ test('双手旋转保持水平，缩放有限，过近的起始点安全', () =>
   gesture.update(at(-.1), at(.1));
   gesture.update(at(0,0,1), at(0,0,-1));
   close(table.rotation.y, Math.PI / 2);
-  close(table.scale.x, 3);
+  close(table.scale.x, MAX_SCALE);
   gesture.update(at(0), at(.001));
   close(table.scale.x, .4);
   gesture.update(null,null);
@@ -48,12 +48,15 @@ test('捏合采用两个距离阈值；追踪丢失时清除输入', () => {
   gap = .028;
   readInput(source, frame, {}, state);
   assert.ok(state.pressed);
+  assert.equal(state.pinchProgress, 1);
   gap = .05;
   readInput(source, frame, {}, state);
   assert.equal(state.pressed,false);
+  assert.ok(state.pinchProgress > 0 && state.pinchProgress < 1);
   gap = null;
   assert.equal(readInput(source, frame, {}, state), false);
   assert.equal(state.pressed,false);
+  assert.equal(state.pinchProgress, 0);
 });
 
 test('手势 select 不会被判断为手柄扳机，手柄侧握可拖动', () => {

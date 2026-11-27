@@ -47,3 +47,10 @@ adb -s SERIAL shell am start -a android.intent.action.VIEW -d http://localhost:8
 `npm test` 可验证样例、坐标换轴、字段顺序、压缩布局和截断文件处理。
 
 [PICO 4 Ultra WebXR 支持说明](https://developer.picoxr.com/pico4-ultra/)
+
+
+## 查看指尖的 PCD 坐标
+
+在头显里双手放大沙盘，把食指伸到想测量的位置。默认开启的「指尖坐标」会在工具栏实时显示食指尖对应的原始 PCD X、Y、Z，单位沿用文件。两点之间的空隙也可以测量。双手可见时读右手，只看到左手时读左手，橙色光点标出当前测量的指尖。轻点「指尖坐标」可切换显示。坐标换算包含当前沙盘的缩放、旋转和平移。
+
+电脑预览的「取点」可以用鼠标查看已有采样点的 PCD 坐标。
