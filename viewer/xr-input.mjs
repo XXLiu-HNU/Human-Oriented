@@ -1,11 +1,128 @@
 import * as T from 'three';
 import {TableGesture, isHandInput, readInput} from './manipulation.mjs';
+import {PalmRecall, readPalmPose} from './palm.mjs';
+import {createLesson} from './lesson.mjs';
 import {createXRDock} from './xr-ui.mjs';
 
-export function createXRInput(scene, table, onAction, fingertipCoordinates) {
+export function createXRInput(scene, table, onAction, fingertipCoordinates, insideCloud = () => false, sound = null) {
   const gesture = new TableGesture(table);
-  const dock = createXRDock(onAction);
+  const dock = createXRDock(id => {
+    sound?.play('click');
+    onAction?.(id);
+  });
   scene.add(dock.group);
+  const lesson = createLesson();
+  dock.group.add(lesson.group);
+  const recall = new PalmRecall(table);
+  const palmCandidates = [];
+  let carriedPalm = null;
+  const landingRing = new T.Mesh(new T.RingGeometry(.061, .066, 48),
+    new T.MeshBasicMaterial({color: 0xffd67a, side: T.DoubleSide, transparent: true,
+      opacity: .85, depthWrite: false}));
+  landingRing.rotation.x = -Math.PI / 2;
+  landingRing.visible = false;
+  scene.add(landingRing);
+
+  // 3D spatial target beacon inside the point cloud during the fingertip probe lesson step
+  const probeBeacon = new T.Group();
+  const beaconCore = new T.Mesh(
+    new T.SphereGeometry(0.014, 18, 14),
+    new T.MeshBasicMaterial({color: 0xffd67a, transparent: true, opacity: 0.92, depthTest: false})
+  );
+  const beaconHalo = new T.Mesh(
+    new T.RingGeometry(0.022, 0.029, 32),
+    new T.MeshBasicMaterial({color: 0x6ef5d8, transparent: true, opacity: 0.82, side: T.DoubleSide, depthTest: false, depthWrite: false})
+  );
+  probeBeacon.add(beaconCore, beaconHalo);
+  probeBeacon.renderOrder = 23;
+  probeBeacon.visible = false;
+  scene.add(probeBeacon);
+
+  // High-contrast holographic palm recall progress ring (thick glowing arc + dark backing + burst)
+  const palmRingMat = new T.ShaderMaterial({
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    side: T.DoubleSide,
+    uniforms: {
+      uProgress: {value: 0},
+      uBurst: {value: 0},
+      uTime: {value: 0}
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv * 2.0 - 1.0;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      uniform float uProgress;
+      uniform float uBurst;
+      uniform float uTime;
+      varying vec2 vUv;
+      void main() {
+        float r = length(vUv);
+        if (r > 1.0) discard;
+        // Angle clockwise starting from top (+Y)
+        float angle = mod(atan(vUv.x, vUv.y), 6.2831853);
+        float normA = angle / 6.2831853;
+
+        // Backing dark glass disc ring for strong contrast on bright palms
+        float backing = smoothstep(0.96, 0.88, r) * smoothstep(0.42, 0.50, r);
+        // Full 360 track ring
+        float track = smoothstep(0.86, 0.81, r) * smoothstep(0.56, 0.61, r);
+        // Active thick progress arc
+        float inArc = step(normA, max(uProgress, 0.001));
+        float arc = smoothstep(0.87, 0.82, r) * smoothstep(0.55, 0.60, r) * inArc;
+        // Bright outer halo around active arc
+        float halo = smoothstep(0.98, 0.72, r) * smoothstep(0.44, 0.72, r) * inArc;
+        // Leading luminous spark dot at arc head
+        float headAngle = uProgress * 6.2831853;
+        vec2 headPos = vec2(sin(headAngle), cos(headAngle)) * 0.71;
+        float spark = smoothstep(0.18, 0.0, length(vUv - headPos)) * step(0.02, uProgress);
+        // Subtle pulsing center dot
+        float pulse = 0.7 + 0.3 * sin(uTime * 10.0);
+        float center = smoothstep(0.24, 0.06, r) * (0.35 + 0.45 * uProgress) * pulse;
+
+        vec3 mint = vec3(0.35, 0.96, 0.84);
+        vec3 gold = vec3(1.0, 0.84, 0.42);
+        vec3 arcCol = mix(mint, gold, smoothstep(0.35, 1.0, uProgress));
+
+        vec3 col = vec3(0.02, 0.11, 0.14) * backing;
+        col = mix(col, vec3(0.32, 0.78, 0.74), track * 0.35);
+        col = mix(col, arcCol, arc);
+        col += arcCol * halo * 0.45;
+        col += vec3(1.0, 0.98, 0.88) * (spark * 1.15 + center * 0.55);
+
+        float alpha = backing * 0.78 + track * 0.28 + arc * 0.98 + halo * 0.38 + spark * 0.95 + center * 0.65;
+        if (uBurst > 0.0) {
+          float wave = smoothstep(0.98, 0.82, r) * smoothstep(0.52, 0.78, r);
+          col = mix(gold, vec3(1.0, 0.97, 0.86), 0.5);
+          alpha = wave * (1.0 - uBurst) * 0.95;
+        }
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+      }`
+  });
+  const progressRing = new T.Mesh(new T.PlaneGeometry(0.115, 0.115), palmRingMat);
+  progressRing.rotation.x = -Math.PI / 2;
+  progressRing.renderOrder = 24;
+  progressRing.visible = false;
+  scene.add(progressRing);
+  let palmBurstAt = -Infinity;
+  const palmBurstPos = new T.Vector3();
+  let wasChargingPalm = false;
+  let prevGrabCount = 0;
+  let wasProbeInside = false;
+  let summoned = false, handGrabs = 0, grabHand = null, released = false;
+
+  function setLesson(active) {
+    landingRing.visible = false;
+    if (active) {
+      recall.reset();
+      lesson.start();
+    } else lesson.stop();
+    dock.setState({lessonActive: lesson.active});
+  }
 
   // Fingertip core + outer holographic pinch halo ring
   const tipGeometry = new T.SphereGeometry(0.0048, 16, 12);
@@ -32,6 +149,7 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates) {
       coreMat,
       ring,
       ringMat,
+      palmPosition: new T.Vector3(),
       source: null,
       active: null,
       hoveredButton: -1,
@@ -93,6 +211,22 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates) {
   let dockAnchored = false;
 
   function clear() {
+    carriedPalm = null;
+    landingRing.visible = false;
+    probeBeacon.visible = false;
+    recall.reset();
+    progressRing.visible = false;
+    palmBurstAt = -Infinity;
+    wasChargingPalm = false;
+    prevGrabCount = 0;
+    wasProbeInside = false;
+    summoned = released = false;
+    handGrabs = 0;
+    grabHand = null;
+    if (lesson.active) lesson.update({
+      time: lastTime, summoned: false, grabCount: 0, released: false,
+      position: table.position, scale: table.scale.x, probeInside: false
+    });
     records = new WeakMap();
     held = new WeakSet();
     probeSource = null;
@@ -128,7 +262,9 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates) {
   }
 
   function attach(session, recenter) {
+    setLesson(false);
     clear();
+    recall.reset(true);
     lastTime = 0;
     for (const [name, pressed, forHand] of [
       ['selectstart', true, true], ['selectend', false, true],
@@ -152,7 +288,10 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates) {
       }
     });
     session.addEventListener('visibilitychange', clear);
-    session.addEventListener('end', clear, {once: true});
+    session.addEventListener('end', () => {
+      setLesson(false);
+      clear();
+    }, {once: true});
   }
 
   function update(frame, space, time, surface) {
@@ -188,7 +327,7 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates) {
         };
         records.set(source, state);
       }
-      if (!readInput(source, frame, space, state, held.has(source))) {
+      if (!readInput(source, frame, space, state, held.has(source), viewerPose ? viewerPos : null)) {
         state.tracked = false;
         continue;
       }
@@ -209,11 +348,14 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates) {
     reticle.visible = false;
 
     let measuredSource = null;
+    palmCandidates.length = 0;
+    released = false;
     for (const slot of slots) {
       if (slot.source && slot.next !== slot.source) {
         gesture.update(null, null);
         const old = records.get(slot.source);
         if (old) old.pressed = old.tracked = false;
+        slot.active = null;
         slot.wasPressed = false;
         slot.wasPoking = false;
         slot.dockLocked = false;
@@ -301,6 +443,12 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates) {
       );
       // Slots are visited left then right, so a tracked right fingertip takes priority.
       if (probing && slot.source.hand) measuredSource = slot.source;
+      if (slot.active && slot.source.hand && !state.pressed && state.canPinch) released = true;
+      if (slot.source.hand && viewerPose) {
+        const following = recall.carrying && recall.source === slot.source;
+        const position = readPalmPose(slot.source, frame, space, viewerPos, slot.palmPosition, following);
+        palmCandidates.push({source: slot.source, center: slot.palmPosition, position});
+      }
       slot.active = state.pressed && !dockProtected ? state.filtered : null;
       slot.wasPressed = state.pressed;
       slot.wasPoking = isPoking;
@@ -339,9 +487,63 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates) {
       slot.coreMat.color.setHex(0xffbc66);
     }
     dock.setHovered(bestHovered);
-    gesture.update(slots[0].active, slots[1].active);
-
     const count = Number(!!slots[0].active) + Number(!!slots[1].active);
+    if (count > 0 && prevGrabCount === 0) sound?.play('grab');
+    else if (count === 0 && prevGrabCount > 0) sound?.play('release');
+    prevGrabCount = count;
+
+    const wasCarrying = recall.carrying;
+    const blocked = count > 0 || slots.some(slot => slot.dockLocked || slot.wasPoking || slot.suppressGrabUntil > time);
+    summoned = recall.update(time, palmCandidates, blocked, -(surface?.base?.position.y ?? 0));
+
+    carriedPalm = recall.carrying ? palmCandidates.find(entry => entry.source === recall.source)?.position : null;
+    const chargingPalm = !!recall.source && !recall.carrying && recall.progress > 0;
+    if (chargingPalm && !wasChargingPalm) sound?.play('palmStart');
+    wasChargingPalm = chargingPalm;
+
+    if (summoned) {
+      sound?.play('summon');
+      const candidate = palmCandidates.find(entry => entry.source === recall.source);
+      if (candidate?.position) palmBurstPos.copy(candidate.position);
+      palmBurstAt = time;
+    }
+
+    const burstElapsed = time - palmBurstAt;
+    if (chargingPalm) {
+      const candidate = palmCandidates.find(entry => entry.source === recall.source);
+      if (candidate?.position) {
+        progressRing.visible = true;
+        progressRing.position.copy(candidate.position);
+        progressRing.position.y += 0.018;
+        progressRing.scale.setScalar(1.0 + 0.06 * recall.progress);
+        palmRingMat.uniforms.uProgress.value = recall.progress;
+        palmRingMat.uniforms.uBurst.value = 0;
+        palmRingMat.uniforms.uTime.value = time * 0.001;
+      } else {
+        progressRing.visible = false;
+      }
+    } else if (burstElapsed >= 0 && burstElapsed < 360) {
+      const u = burstElapsed / 360;
+      progressRing.visible = true;
+      progressRing.position.copy(palmBurstPos);
+      progressRing.position.y += 0.018 + 0.025 * u;
+      progressRing.scale.setScalar(1.05 + 0.65 * u);
+      palmRingMat.uniforms.uProgress.value = 1;
+      palmRingMat.uniforms.uBurst.value = u;
+      palmRingMat.uniforms.uTime.value = time * 0.001;
+    } else {
+      progressRing.visible = false;
+    }
+    if (recall.carrying || wasCarrying) gesture.update(null, null);
+    gesture.update(slots[0].active, slots[1].active);
+    handGrabs = 0;
+    grabHand = null;
+    for (const slot of slots) {
+      if (slot.active && slot.source.hand) {
+        handGrabs++;
+        grabHand = slot.source;
+      }
+    }
 
     // Two-hand glowing tether & pivot ring
     if (count === 2) {
@@ -383,10 +585,52 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates) {
     attach,
     update,
     anchorDock,
+    get lessonActive() { return lesson.active; },
+    get palmCarrying() { return recall.carrying; },
+    startLesson() { setLesson(true); },
+    stopLesson() { setLesson(false); },
     // Called after all table transforms for this frame (including auto-rotation).
     refreshCoordinates(time) {
-      if (!probeSource || !probing || !dock.group.visible || time - lastReadAt < 80) return;
-      const point = fingertipCoordinates(records.get(probeSource).indexTip);
+      if (!dock.group.visible) return;
+      const point = probeSource && probing ? fingertipCoordinates(records.get(probeSource).indexTip) : null;
+      const probeIn = !!point && insideCloud(point);
+      if (probeIn && !wasProbeInside && handGrabs === 0) sound?.play('probe');
+      wasProbeInside = probeIn;
+      if (lesson.active) {
+        const prevStep = lesson.step;
+        const prevCue = lesson.cue;
+        lesson.update({
+          time, summoned, palm: carriedPalm, placed: recall.placed, palmProgress: recall.progress,
+          grabCount: handGrabs, grabHand, released,
+          scale: table.scale.x, position: table.position, probeInside: probeIn
+        });
+        landingRing.visible = lesson.cue === 'lower' && !!carriedPalm;
+        if (landingRing.visible) {
+          landingRing.position.set(carriedPalm.x, recall.highestY - .14, carriedPalm.z);
+        }
+        probeBeacon.visible = lesson.step === 'probe' && lesson.cue !== 'pass';
+        if (probeBeacon.visible) {
+          probeBeacon.position.copy(table.position);
+          beaconHalo.lookAt(viewerPos);
+          const pulse = 1 + 0.22 * Math.sin(time * 0.008);
+          beaconHalo.scale.setScalar(pulse);
+          beaconCore.scale.setScalar(probeIn ? 1.35 : 1);
+        }
+        if (lesson.step === 'complete' && prevStep !== 'complete') {
+          sound?.play('complete');
+        } else if (lesson.cue === 'pass' && prevCue !== 'pass') {
+          sound?.play('step');
+        }
+        if (!lesson.active) {
+          landingRing.visible = false;
+          probeBeacon.visible = false;
+          dock.setState({lessonActive: false});
+        }
+      } else {
+        landingRing.visible = false;
+        probeBeacon.visible = false;
+      }
+      if (!point || time - lastReadAt < 80) return;
       const side = probeSource.handedness === 'right' ? '右' : '左';
       const text = side + '食指 PCD   X ' + point.x.toFixed(3) +
         '   Y ' + point.y.toFixed(3) + '   Z ' + point.z.toFixed(3);

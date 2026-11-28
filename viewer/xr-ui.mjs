@@ -2,7 +2,7 @@ import * as T from 'three';
 
 export const DOCK_BUTTONS = [
   {id: 'probe', label: '指尖坐标', icon: 'pick'},
-  {id: 'recenter', label: '复位', icon: 'recenter'},
+  {id: 'lesson', label: '练习', icon: 'lesson'},
   {id: 'sizeDown', label: '点小', icon: 'minus'},
   {id: 'sizeUp', label: '点大', icon: 'plus'},
   {id: 'palette', label: '配色', icon: 'palette'},
@@ -89,18 +89,14 @@ function drawIcon(ctx, icon, cx, cy, r, color) {
     ctx.beginPath();
     ctx.arc(cx, cy, r * 0.15, 0, Math.PI * 2);
     ctx.fill();
-  } else if (icon === 'recenter') {
+  } else if (icon === 'lesson') {
     ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.72, 0.35, Math.PI * 1.82);
+    ctx.arc(cx, cy, r * 0.8, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(cx + r * 0.62, cy - r * 0.78);
-    ctx.lineTo(cx + r * 0.78, cy - r * 0.28);
-    ctx.lineTo(cx + r * 0.25, cy - r * 0.34);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(cx, cy, 2.5, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.font = 'bold 32px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('?', cx, cy + 2);
   } else if (icon === 'minus') {
     ctx.beginPath();
     ctx.arc(cx, cy, r * 0.78, 0, Math.PI * 2);
@@ -210,6 +206,8 @@ export function createXRDock(onAction) {
   const plane = new T.Plane(new T.Vector3(0, 0, 1), 0);
   const hitPt = new T.Vector3();
 
+  let confirmExitAt = null;
+
   function drawDock(now) {
     ctx.clearRect(0, 0, W, H);
     // Frosted dark-teal holographic glass bar
@@ -277,7 +275,8 @@ export function createXRDock(onAction) {
       drawIcon(ctx, btn.icon, cx, btnY + 58, 26, fg);
 
       let label = btn.label;
-      if (btn.id === 'palette') label = uiState.paletteName;
+      if (btn.id === 'lesson' && uiState.lessonActive) label = confirmExitAt === null ? '退出练习' : '确认退出';
+      else if (btn.id === 'palette') label = uiState.paletteName;
       else if (btn.id === 'base') label = uiState.baseLabel;
       else if (btn.id === 'spin' && uiState.spin) label = '自转中';
 
@@ -338,6 +337,7 @@ export function createXRDock(onAction) {
   }
 
   function setState(next) {
+    if ('lessonActive' in next) confirmExitAt = null;
     Object.assign(uiState, next);
     dirty = true;
   }
@@ -379,7 +379,16 @@ export function createXRDock(onAction) {
     flashIndex = index;
     flashUntil = now + 260;
     dirty = true;
-    onAction?.(DOCK_BUTTONS[index].id);
+    const action = DOCK_BUTTONS[index].id;
+    if (action === 'lesson' && uiState.lessonActive) {
+      if (confirmExitAt === null || now - confirmExitAt > 3500) {
+        confirmExitAt = now;
+        return true;
+      }
+      if (now - confirmExitAt < 800) return true;
+      confirmExitAt = null;
+    }
+    onAction?.(action);
     return true;
   }
 
@@ -399,6 +408,10 @@ export function createXRDock(onAction) {
   }
 
   function tick(now) {
+    if (confirmExitAt !== null && now - confirmExitAt > 3500) {
+      confirmExitAt = null;
+      dirty = true;
+    }
     if (flashIndex >= 0 && now >= flashUntil) {
       flashIndex = -1;
       dirty = true;

@@ -37,3 +37,8 @@ button:disabled{opacity:.45;cursor:default}
 @media(max-width:620px){#stage{height:48vh}.file,.actions{flex-basis:100%}.height-key b{width:32px}.actions{gap:8px}.density{margin-right:0}.density input{width:62px}.tools{max-width:65%}}
 #coordinate{flex-basis:100%;font:500 14px/1.5 monospace;color:#ffcf91;white-space:pre-wrap;overflow-wrap:anywhere}
 #coordinate:empty{display:none}
+
+.casting{padding:12px clamp(16px,3vw,32px);border-top:1px solid #304449;color:#b9cfcc;font-size:13px;line-height:1.7}
+.casting summary{cursor:pointer;width:fit-content}
+.casting p{margin:.7em 0 .35em}
+.casting a{color:#92ebd2}

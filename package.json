@@ -5,7 +5,10 @@
   "scripts": {
     "start": "node serve.mjs",
     "test": "node --test tests/*.test.mjs",
-    "pico": "bash scripts/open-pico.sh"
+    "pico": "bash scripts/open-pico.sh",
+    "pico:awake": "bash scripts/open-pico.sh --awake",
+    "cast": "bash scripts/open-cast.sh",
+    "cast:usb": "bash scripts/open-cast.sh --usb"
   },
   "dependencies": {
     "three": "0.180.0"

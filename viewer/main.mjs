@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {OrbitControls} from '/lib/OrbitControls.js';
 import {createBase} from './sandtable.mjs';
 import {createXRInput} from './xr-input.mjs';
+import {createSoundFX} from './audio.mjs';
 import {pickCloudPoint, worldToPCD} from './manipulation.mjs';
 import {MAX_BYTES} from './pcd.mjs';
 
@@ -117,6 +118,7 @@ const pointMaterial = new THREE.ShaderMaterial({
 
 let picking = false, sourceXYZ;
 let probing = true, cloudCenter, displayScale;
+const sourceBounds = new THREE.Box3();
 const tipPCD = new THREE.Vector3();
 function fingertipCoordinates(worldPosition) {
   return worldToPCD(points, worldPosition, cloudCenter, displayScale, tipPCD);
@@ -172,9 +174,13 @@ function handleAction(id) {
     marker.visible = false;
     el('coordinate').textContent = picking ? '点击点云读取原始 PCD 坐标' : '';
     syncUIState();
-  } else if (id === 'recenter') {
-    pendingPlacement = true;
-    recenterAnim = null;
+  } else if (id === 'lesson') {
+    if (input.lessonActive) input.stopLesson();
+    else {
+      probing = true;
+      input.startLesson();
+    }
+    syncUIState();
   } else if (id === 'sizeDown') {
     pointSize = Math.max(0.65, Math.round((pointSize - 0.15) * 100) / 100);
     syncUIState();
@@ -193,7 +199,8 @@ function handleAction(id) {
   }
 }
 
-const input = createXRInput(scene, table, handleAction, fingertipCoordinates);
+const sound = createSoundFX();
+const input = createXRInput(scene, table, handleAction, fingertipCoordinates, xyz => sourceBounds.containsPoint(xyz), sound);
 el('pick').onclick = () => handleAction('pick');
 let clickStart;
 const canvas = renderer.domElement;
@@ -248,6 +255,9 @@ function display(cloud, name) {
   sourceXYZ = cloud.sourceXYZ;
   cloudCenter = cloud.center;
   displayScale = scale;
+  sourceBounds.setFromCenterAndSize(new THREE.Vector3(...cloud.center), new THREE.Vector3(...cloud.extent));
+  // Allow a fingertip-sized margin on thin or planar scans (5 mm at default table size).
+  sourceBounds.expandByScalar(.005 / scale);
   marker.visible = false;
   el('coordinate').textContent = picking ? '点击点云读取原始 PCD 坐标' : '';
   points = new THREE.Points(geometry, pointMaterial);
@@ -263,7 +273,9 @@ function display(cloud, name) {
 }
 
 function updateEnter() {
-  el('enter').disabled = !cloudReady || !xrAvailable || loading || startingXR || renderer.xr.isPresenting;
+  const disabled = !cloudReady || !xrAvailable || loading || startingXR || renderer.xr.isPresenting;
+  el('enter').disabled = disabled;
+  el('learn').disabled = disabled;
 }
 
 let generation = 0, worker;
@@ -392,8 +404,8 @@ renderer.setAnimationLoop((time, frame) => {
     }
 
     const activeCount = input.update(frame, renderer.xr.getReferenceSpace(), time, surface);
-    if (activeCount > 0) recenterAnim = null;
-    if (autoSpin && activeCount === 0 && !recenterAnim) table.rotation.y += dt * 0.28;
+    if (activeCount > 0 || input.palmCarrying) recenterAnim = null;
+    if (autoSpin && activeCount === 0 && !input.palmCarrying && !recenterAnim) table.rotation.y += dt * 0.28;
 
     input.refreshCoordinates(time);
     pointMaterial.uniforms.xrMode.value = 1;
@@ -408,7 +420,7 @@ renderer.setAnimationLoop((time, frame) => {
   renderer.render(scene, camera);
 });
 
-const readyTip = '放大沙盘，将食指伸入查看原始 PCD 坐标。捏合可拖动，双手捏合可缩放或旋转。';
+const readyTip = '张开手，掌心朝上托回地图。捏合拖动，双手拉开放大，食指伸入读取坐标。';
 async function checkXR() {
   try { xrAvailable = !!await navigator.xr?.isSessionSupported('immersive-ar'); }
   catch { xrAvailable = false; }
@@ -420,7 +432,8 @@ async function checkXR() {
 checkXR();
 navigator.xr?.addEventListener('devicechange', checkXR);
 
-el('enter').onclick = async () => {
+async function enterXR(withLesson) {
+  sound.unlock();
   startingXR = true;
   updateEnter();
   let session;
@@ -439,6 +452,10 @@ el('enter').onclick = async () => {
     recenterAnim = null;
     controls.enabled = false;
     await renderer.xr.setSession(session);
+    if (withLesson) {
+      probing = true;
+      input.startLesson();
+    }
     syncUIState();
     message('');
   } catch (error) {
@@ -448,4 +465,7 @@ el('enter').onclick = async () => {
     startingXR = false;
     updateEnter();
   }
-};
+}
+
+el('enter').onclick = () => enterXR(false);
+el('learn').onclick = () => enterXR(true);

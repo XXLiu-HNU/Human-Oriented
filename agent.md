@@ -11,6 +11,9 @@
 | `npm ci` | 按锁文件安装依赖 |
 | `npm test` | 运行 PCD 解析和手势变换的回归测试 |
 | `npm start` | 在电脑上启动预览，默认地址为 `http://localhost:8765/` |
+| `npm run cast:usb` | 通过 USB 在电脑上观看 PICO 官方投屏，终端保持运行 |
+| `npm run cast` | 在同一局域网的电脑上打开 PICO 投屏接收页 |
+| `npm run pico:awake` | 调试时让摘下的头显保持唤醒，Ctrl+C 结束 |
 | `npm run pico` | 在服务运行时通过 USB 转发端口，并在已授权的 PICO 上打开页面 |
 
 使用自定义端口时，给启动服务和连接头显的命令传入相同的 `PORT`。连接多台 PICO 时用 `ANDROID_SERIAL` 指定目标。新检出的工程需要系统提供 ADB；本机已有的 ADB 也可放在 `.tools/adb/`。设备设置和完整操作步骤见 [README](README.md)。
@@ -22,6 +25,7 @@
 | `viewer/pcd.mjs`、`viewer/worker.mjs` | 解析 PCD、处理坐标和强度，在工作线程中向主线程传回数组 |
 | `viewer/main.mjs` | 加载和替换点云、点材质、桌面相机和 WebXR 会话 |
 | `viewer/manipulation.mjs`、`viewer/xr-input.mjs` | 前者处理捏合判定与沙盘变换，后者读取每帧输入并更新指尖与状态提示 |
+| `viewer/palm.mjs`、`viewer/lesson.mjs` | 掌心识别与跟随、四步交互练习 |
 | `viewer/sandtable.mjs` | 三维底板、边框和悬浮提示 |
 | `viewer/index.html`、`viewer/style.css` | 浏览器预览界面 |
 | `serve.mjs` | 提供允许访问的资源。添加浏览器模块时，在这里注册路径并重启服务 |

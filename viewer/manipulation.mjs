@@ -1,20 +1,24 @@
 import {Matrix4, Vector3, MathUtils} from 'three';
 
-export const MIN_SCALE = 0.4;
+export const MIN_SCALE = 0.2;
 export const MAX_SCALE = 8;
+const PINCH_START_MIN_Y = -0.46; // Relative to viewer eye Y: blocks waist/lap resting hands from starting a pinch.
+const PINCH_HOLD_MIN_Y = -0.62;  // Hysteresis so an active chest-level drag can move downward smoothly.
 
 export function isHandInput(source) {
   return !!source.hand || !!source.profiles?.some(profile => /(^|-)hands?(-|$)/.test(profile));
 }
 
 // All positions use the same WebXR reference space as the table.
-export function readInput(source, frame, space, state, selected = false) {
+export function readInput(source, frame, space, state, selected = false, viewerPosition = null) {
   if (source.hand) {
     const tip = name => {
       const joint = source.hand.get(name);
-      return joint && frame.getJointPose?.(joint, space)?.transform.position;
+      const pose = joint && frame.getJointPose?.(joint, space);
+      return pose && !pose.emulatedPosition ? pose.transform.position : null;
     };
     const thumb = tip('thumb-tip'), index = tip('index-finger-tip');
+    state.canPinch = !!(index && thumb);
     if (index && !thumb) {
       state.position.copy(index);
       state.indexTip?.copy(index);
@@ -25,6 +29,15 @@ export function readInput(source, frame, space, state, selected = false) {
     if (thumb && index) {
       state.position.addVectors(thumb, index).multiplyScalar(.5);
       if (state.indexTip) state.indexTip.copy(index);
+      if (viewerPosition) {
+        const relY = state.position.y - viewerPosition.y;
+        const minY = state.pressed ? PINCH_HOLD_MIN_Y : PINCH_START_MIN_Y;
+        if (relY < minY) {
+          state.pressed = false;
+          state.pinchProgress = 0;
+          return true;
+        }
+      }
       const gap = Math.hypot(thumb.x - index.x, thumb.y - index.y, thumb.z - index.z);
       state.pressed = gap < (state.pressed ? .035 : .022);
       state.pinchProgress = state.pressed ? 1 : MathUtils.clamp(1 - (gap - .022) / .058, 0, 1);

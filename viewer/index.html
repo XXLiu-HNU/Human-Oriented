@@ -24,10 +24,17 @@
     <section class="panel">
       <div class="file"><span class="kicker">当前点云</span><h2 id="name">正在打开样例…</h2><p id="stats" aria-live="polite"></p></div>
       <div class="actions"><label class="density">点大小<input id="size" type="range" min="65" max="180" value="100" aria-label="点大小"></label><label class="open">打开 PCD<input id="file" type="file" accept=".pcd,application/octet-stream"></label>
-        <button id="enter" class="primary" disabled>进入悬浮模式 <span aria-hidden="true">↗</span></button></div>
+        <button id="learn" class="primary" disabled>新手练习</button>
+        <button id="enter" disabled>直接进入 <span aria-hidden="true">↗</span></button></div>
       <output id="coordinate" aria-live="polite"></output>
       <p id="message" role="status"></p><p id="xr-info"></p>
     </section>
+    <details class="casting">
+      <summary>电脑观看头显画面</summary>
+      <p>让电脑和 PICO 连接同一局域网，在头显「快捷设置 → 投屏 → 投屏到浏览器」中查看接收地址。用电脑浏览器打开该地址，点击开始投屏，在头显中允许后即可观看。</p>
+      <p>已接好 USB 线时，可在电脑项目目录运行 <code>npm run cast:usb</code>，打开有线投屏。保持头显 Wi-Fi 开启。</p>
+      <a href="https://www.youtube.com/watch?v=JpOeWsIMrhg" target="_blank" rel="noopener">PICO 官方投屏演示 ↗</a>
+    </details>
   </main>
   <script type="module" src="/main.mjs"></script>
 </body>
