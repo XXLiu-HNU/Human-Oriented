@@ -118,7 +118,9 @@ export function pickCloudPoint(points, worldRay, tolerance) {
   const positions = points.geometry.attributes.position;
   const offset = new Vector3();
   let index = -1, nearestDepth = Infinity;
-  for (let i = 0; i < positions.count; i++) {
+  const {start, count} = points.geometry.drawRange;
+  const end = Math.min(positions.count, start + count);
+  for (let i = start; i < end; i++) {
     offset.fromBufferAttribute(positions, i).sub(ray.origin);
     const depth = offset.dot(ray.direction);
     if (depth <= 0 || depth >= nearestDepth) continue;

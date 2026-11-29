@@ -4,24 +4,36 @@ import {createBase} from './sandtable.mjs';
 import {createXRInput} from './xr-input.mjs';
 import {createSoundFX} from './audio.mjs';
 import {pickCloudPoint, worldToPCD} from './manipulation.mjs';
+import {playRecording, recordingAvailable, watchLiveMap} from './live.mjs';
+import {createDrone} from './drone.mjs';
+import {createReplayMap} from './replay-map.mjs';
 import {MAX_BYTES} from './pcd.mjs';
 
 const PALETTES = [
-  {name: '森林青', gradient: 'linear-gradient(90deg,#17afc2,#abffca)'},
-  {name: '热力图', gradient: 'linear-gradient(90deg,#1c7ed6,#49e6b8,#ffd166,#ff7b6b)'},
-  {name: '高对比', gradient: 'linear-gradient(90deg,#38d9ff,#e8ffff,#ffe08a)'}
+  {name: 'RViz彩虹', gradient: 'linear-gradient(90deg,#4f46e5,#0ea5e9,#22c55e,#eab308,#ef4444)'},
+  {name: '反射强度', gradient: 'linear-gradient(90deg,#2e94f2,#96d6e0,#fff5b8)'},
+  {name: '建筑结构', gradient: 'linear-gradient(90deg,#1a617a,#6ef0e4,#e8fff7)'},
+  {name: '森林青', gradient: 'linear-gradient(90deg,#17afc2,#abffca)'}
+];
+const SLICE_MODES = [
+  {label: '完整', max: 1.05},
+  {label: '掀顶75%', max: 0.72},
+  {label: '剖面50%', max: 0.50},
+  {label: '底层30%', max: 0.30}
 ];
 const BASE_LABELS = ['全底座', '极简框', '纯点云'];
 
 const el = id => document.getElementById(id);
 const stage = el('stage');
 const sizeInput = el('size');
+const sliceBtn = el('slice');
 const paletteBtn = el('palette');
 const spinBtn = el('spin');
 const heightKeyBar = document.querySelector('.height-key b');
 
 let pointSize = 1;
 let paletteIndex = 0;
+let sliceIndex = 0;
 let baseStyle = 0;
 let autoSpin = false;
 
@@ -40,6 +52,18 @@ renderer.xr.setReferenceSpaceType('local');
 stage.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
+// Studio + rim lighting matching /home/xingxun/gcs so the physical UAV model reads cleanly
+scene.add(new THREE.HemisphereLight(0xdbeafe, 0x263b5e, 1.45));
+scene.add(new THREE.AmbientLight(0xe2e8f0, 1.05));
+const keyDirLight = new THREE.DirectionalLight(0xffffff, 1.9);
+keyDirLight.position.set(18, 32, 16);
+scene.add(keyDirLight);
+const fillDirLight = new THREE.DirectionalLight(0x7ee0d0, 1.05);
+fillDirLight.position.set(-18, 14, -16);
+scene.add(fillDirLight);
+const rimDirLight = new THREE.DirectionalLight(0xa78bfa, 0.85);
+rimDirLight.position.set(0, 12, -24);
+scene.add(rimDirLight);
 const camera = new THREE.PerspectiveCamera(42, 1, 0.015, 20);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
@@ -49,70 +73,117 @@ controls.maxDistance = 3;
 
 const table = new THREE.Group();
 scene.add(table);
+const updateDrone = createDrone(table);
 
 let points, surface, cloudReady = false, xrAvailable = false, pendingPlacement = true;
 let loading = false, startingXR = false;
 let recenterAnim = null;
 
 const pointMaterial = new THREE.ShaderMaterial({
-  transparent: true,
+  transparent: false,
   depthWrite: true,
+  depthTest: true,
   uniforms: {
     pixelScale: {value: 1},
     heightRange: {value: 0.1},
+    heightCenter: {value: 0},
+    heightColorBounds: {value: new THREE.Vector2(0, 1)},
     pointSize: {value: 1},
     palette: {value: 0},
+    sliceMax: {value: 1.05},
     xrMode: {value: 0}
   },
   vertexShader: `
     attribute float brightness;
+    attribute vec3 surfaceNormal;
     uniform float pixelScale;
     uniform float heightRange;
+    uniform float heightCenter;
     uniform float pointSize;
-    varying float light;
-    varying float elevation;
+    varying float vIntensity;
+    varying float vElevation;
+    varying vec3 vNormal;
+    varying float vHasNormal;
     void main() {
       vec4 eye = modelViewMatrix * vec4(position, 1.0);
       gl_Position = projectionMatrix * eye;
-      gl_PointSize = clamp(pixelScale * projectionMatrix[1][1] / max(0.01, -eye.z), 1.8, 13.5) * pointSize;
-      light = sqrt(brightness);
-      elevation = clamp(position.y / heightRange + 0.5, 0.0, 1.0);
+      // Generous crisp splat size so neighboring wall points merge into solid architectural surfaces in XR
+      gl_PointSize = clamp(pixelScale * projectionMatrix[1][1] / max(0.01, -eye.z), 2.4, 18.0) * pointSize;
+      vIntensity = brightness;
+      vElevation = clamp((position.y - heightCenter) / heightRange + 0.5, 0.0, 1.0);
+      float nLen = length(surfaceNormal);
+      vHasNormal = step(0.1, nLen);
+      vNormal = nLen > 0.1 ? surfaceNormal / nLen : vec3(0.0, 1.0, 0.0);
     }`,
   fragmentShader: `
     uniform float palette;
+    uniform float sliceMax;
+    uniform vec2 heightColorBounds;
     uniform float xrMode;
-    varying float light;
-    varying float elevation;
-    vec3 samplePalette(float t, float mode) {
+    varying float vIntensity;
+    varying float vElevation;
+    varying vec3 vNormal;
+    varying float vHasNormal;
+
+    // Exact GCS RViz HSL rainbow: h = (1 - t) * 0.72 (indigo -> blue -> cyan -> green -> yellow -> coral-red)
+    vec3 hslToRgb(float h, float s, float l) {
+      vec3 rgb = clamp(abs(mod(h * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
+      return l + s * (rgb - 0.5) * (1.0 - abs(2.0 * l - 1.0));
+    }
+
+    vec3 gcsIntensity(float v) {
+      return vec3(
+        mix(0.18, 1.0, pow(v, 0.85)),
+        mix(0.58, 0.96, v),
+        mix(0.95, 0.72, v)
+      );
+    }
+
+    vec3 samplePalette(float t, float mode, float vertical, float intensity) {
       if (mode < 0.5) {
+        return hslToRgb((1.0 - t) * 0.72, 0.90, 0.56);
+      } else if (mode < 1.5) {
+        return gcsIntensity(clamp(intensity, 0.0, 1.0));
+      } else if (mode < 2.5) {
+        vec3 floorCol = mix(vec3(0.11, 0.36, 0.48), vec3(0.26, 0.62, 0.72), t);
+        vec3 wallCol = mix(vec3(0.32, 0.86, 0.88), vec3(0.86, 1.0, 0.96), smoothstep(0.15, 0.90, t));
+        float mixWall = mix(smoothstep(0.12, 0.85, t), smoothstep(0.18, 0.78, vertical), vHasNormal);
+        return mix(floorCol, wallCol, mixWall);
+      } else {
         vec3 low = vec3(0.08, 0.72, 0.80);
         vec3 mid = vec3(0.28, 0.92, 0.82);
         vec3 high = vec3(0.72, 1.0, 0.82);
         return t < 0.55 ? mix(low, mid, t / 0.55) : mix(mid, high, (t - 0.55) / 0.45);
-      } else if (mode < 1.5) {
-        vec3 c0 = vec3(0.11, 0.52, 0.86);
-        vec3 c1 = vec3(0.26, 0.90, 0.72);
-        vec3 c2 = vec3(1.0, 0.82, 0.38);
-        vec3 c3 = vec3(1.0, 0.48, 0.40);
-        if (t < 0.35) return mix(c0, c1, t / 0.35);
-        if (t < 0.72) return mix(c1, c2, (t - 0.35) / 0.37);
-        return mix(c2, c3, (t - 0.72) / 0.28);
-      } else {
-        vec3 low = vec3(0.22, 0.86, 1.0);
-        vec3 mid = vec3(0.92, 1.0, 1.0);
-        vec3 high = vec3(1.0, 0.88, 0.52);
-        return t < 0.55 ? mix(low, mid, t / 0.55) : mix(mid, high, (t - 0.55) / 0.45);
       }
     }
+
     void main() {
-      float d = distance(gl_PointCoord, vec2(0.5));
-      if (d > 0.5) discard;
-      float core = smoothstep(0.5, 0.16, d);
-      float glow = smoothstep(0.5, 0.0, d);
-      float e = smoothstep(0.08, 0.92, elevation);
-      vec3 tint = samplePalette(e, palette);
-      float lum = (0.72 + 0.28 * light) * (1.0 + 0.14 * xrMode) + 0.16 * core;
-      gl_FragColor = vec4(tint * lum, mix(0.68, 1.0, glow));
+      if (vElevation > sliceMax) discard;
+
+      vec3 n = normalize(vNormal);
+      float vertical = 1.0 - abs(n.y);
+
+      // Slicing uses the full scan. Only the height palette starts at the source Z floor.
+      float visibleTop = min(1.0, sliceMax);
+      float colorSpan = min(visibleTop, heightColorBounds.y) - heightColorBounds.x;
+      float localElev = colorSpan > 0.0
+        ? clamp((vElevation - heightColorBounds.x) / colorSpan, 0.0, 1.0) : 0.0;
+      float e = smoothstep(0.02, 0.98, localElev);
+
+      // Subtle directional & edge shading so solid opaque walls show crisp 3D depth separation
+      float keyLight = abs(dot(n, normalize(vec3(0.68, 0.58, 0.44))));
+      float shade = mix(0.95, 0.76 + 0.28 * keyLight, vHasNormal);
+      float matLight = 0.84 + 0.24 * sqrt(clamp(vIntensity, 0.0, 1.0));
+
+      vec3 baseCol = samplePalette(e, palette, vertical, vIntensity);
+      vec3 col = baseCol * shade * matLight * (1.0 + 0.16 * xrMode);
+
+      if (sliceMax < 1.0) {
+        float cutBand = smoothstep(0.035 * visibleTop, 0.0, sliceMax - vElevation);
+        col = mix(col, vec3(1.0, 0.96, 0.78), cutBand * 0.85);
+      }
+
+      gl_FragColor = vec4(col, 1.0);
     }`
 });
 
@@ -145,7 +216,12 @@ function pick(ray) {
 function syncUIState() {
   sizeInput.value = String(Math.round(pointSize * 100));
   pointMaterial.uniforms.palette.value = paletteIndex;
+  pointMaterial.uniforms.sliceMax.value = SLICE_MODES[sliceIndex].max;
   if (heightKeyBar) heightKeyBar.style.background = PALETTES[paletteIndex].gradient;
+  if (sliceBtn) {
+    sliceBtn.textContent = '剖切：' + SLICE_MODES[sliceIndex].label;
+    sliceBtn.classList.toggle('active', sliceIndex > 0);
+  }
   if (paletteBtn) paletteBtn.textContent = '配色：' + PALETTES[paletteIndex].name;
   if (spinBtn) {
     spinBtn.textContent = autoSpin ? '停止自转' : '自动旋转';
@@ -158,6 +234,8 @@ function syncUIState() {
   renderer.domElement.style.cursor = picking ? 'crosshair' : '';
   input.setUIState({
     probing,
+    sliceLabel: SLICE_MODES[sliceIndex].label,
+    sliceActive: sliceIndex > 0,
     paletteName: PALETTES[paletteIndex].name,
     spin: autoSpin,
     baseLabel: BASE_LABELS[baseStyle],
@@ -166,7 +244,11 @@ function syncUIState() {
 }
 
 function handleAction(id) {
-  if (id === 'probe') {
+  if (id === 'replay' && (hasRecording || playingRecording)) {
+    startSource(true);
+  } else if (id === 'stopReplay' && playingRecording) {
+    stopSource();
+  } else if (id === 'probe') {
     probing = !probing;
     syncUIState();
   } else if (id === 'pick') {
@@ -186,6 +268,9 @@ function handleAction(id) {
     syncUIState();
   } else if (id === 'sizeUp') {
     pointSize = Math.min(1.8, Math.round((pointSize + 0.15) * 100) / 100);
+    syncUIState();
+  } else if (id === 'slice') {
+    sliceIndex = (sliceIndex + 1) % SLICE_MODES.length;
     syncUIState();
   } else if (id === 'palette') {
     paletteIndex = (paletteIndex + 1) % PALETTES.length;
@@ -225,6 +310,7 @@ sizeInput.oninput = event => {
   pointSize = Number(event.target.value) / 100;
   syncUIState();
 };
+if (sliceBtn) sliceBtn.onclick = () => handleAction('slice');
 if (paletteBtn) paletteBtn.onclick = () => handleAction('palette');
 if (spinBtn) spinBtn.onclick = () => handleAction('spin');
 
@@ -240,40 +326,88 @@ function resetPreview() {
 resetPreview();
 el('reset').onclick = resetPreview;
 
-function display(cloud, name) {
+let stopWatching = null, liveSession = null;
+function display(cloud, name, live = false) {
   const span = Math.max(...cloud.extent);
-  const scale = span > 0 ? 0.6 / span : 1;
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(cloud.positions, 3));
-  geometry.setAttribute('brightness', new THREE.BufferAttribute(cloud.brightness, 1));
-  geometry.scale(scale, scale, scale);
+  const continuing = live && liveSession === cloud.live.session;
+  const referenceSpan = live ? Math.max(5, span) : span;
+  let scale = cloud.scale ?? (referenceSpan > 0 ? .6 / referenceSpan : 1);
+  if (continuing) scale = displayScale;
+  const center = continuing ? cloudCenter : cloud.center;
+  const shift = new THREE.Vector3(cloud.center[0] - center[0], cloud.center[2] - center[2], center[1] - cloud.center[1]);
+  const geometry = cloud.geometry ?? new THREE.BufferGeometry();
+  if (!cloud.geometry) {
+    geometry.setAttribute('position', new THREE.BufferAttribute(cloud.positions, 3));
+    geometry.setAttribute('brightness', new THREE.BufferAttribute(cloud.brightness, 1));
+    if (cloud.normals) geometry.setAttribute('surfaceNormal', new THREE.BufferAttribute(cloud.normals, 3));
+    if (continuing) geometry.translate(shift.x, shift.y, shift.z);
+    geometry.scale(scale, scale, scale);
+  }
+  shift.multiplyScalar(scale);
   if (points) {
-    table.remove(points, surface.base);
+    table.remove(points);
     points.geometry.dispose();
-    surface.dispose();
+    if (!continuing) { table.remove(surface.base); surface.dispose(); }
   }
   sourceXYZ = cloud.sourceXYZ;
-  cloudCenter = cloud.center;
+  cloudCenter = center;
   displayScale = scale;
   sourceBounds.setFromCenterAndSize(new THREE.Vector3(...cloud.center), new THREE.Vector3(...cloud.extent));
   // Allow a fingertip-sized margin on thin or planar scans (5 mm at default table size).
   sourceBounds.expandByScalar(.005 / scale);
-  marker.visible = false;
-  el('coordinate').textContent = picking ? '点击点云读取原始 PCD 坐标' : '';
+  if (!continuing) {
+    marker.visible = false;
+    el('coordinate').textContent = picking ? '点击点云读取原始 PCD 坐标' : '';
+  }
   points = new THREE.Points(geometry, pointMaterial);
   const [width, depth, height] = cloud.extent.map(x => x * scale);
-  pointMaterial.uniforms.heightRange.value = Math.max(0.001, height);
-  surface = createBase(width, depth, height, name);
-  table.add(points, surface.base);
-  syncUIState();
-  resetPreview();
+  const heightRange = Math.max(0.001, height);
+  pointMaterial.uniforms.heightRange.value = heightRange;
+  const minZ = cloud.center[2] - cloud.extent[2] / 2;
+  const maxZ = cloud.center[2] + cloud.extent[2] / 2;
+  const colorBounds = pointMaterial.uniforms.heightColorBounds.value;
+  if (maxZ <= 0) colorBounds.set(1, 1);
+  else if (minZ >= 0) colorBounds.set(0, 1);
+  else {
+    // Map original Z=0 and the actual top into the same normalized units as vElevation.
+    colorBounds.set(.5 - cloud.center[2] * scale / heightRange, .5 + .5 * height / heightRange);
+  }
+  pointMaterial.uniforms.heightCenter.value = shift.y;
+  if (!continuing) {
+    surface = live ? createBase(.6, .6, 0, name) : createBase(width, depth, height, name);
+    table.add(surface.base);
+    syncUIState();
+    if (!renderer.xr.isPresenting && !cloud.geometry) resetPreview();
+  }
+  if (live) {
+    // Extend the base under new scans. The world origin and table pose stay fixed.
+    surface.base.scale.set(Math.max(.16, width + .06) / .66, 1, Math.max(.16, depth + .06) / .66);
+    surface.base.position.set(shift.x, shift.y - height / 2 - .01, shift.z);
+    liveSession = cloud.live.session;
+  }
+  table.add(points);
   el('name').textContent = name;
-  el('stats').textContent = cloud.count.toLocaleString('en-US') + ' 个有效点 · ' + cloud.encoding + ' · Z 轴朝上';
+  showPointCount(cloud.count ?? geometry.drawRange.count, live ? cloud.live.frame : cloud.encoding);
   cloudReady = true;
 }
 
+let lastDronePose = null;
+function showDrone(pose, missingText = '') {
+  lastDronePose = pose || null;
+  updateDrone(lastDronePose, cloudCenter, displayScale, surface?.base?.position.y ?? -0.1, performance.now());
+  const info = el('drone-info');
+  const text = pose ? '位置 · ' + pose.slice(0, 3).map((v, i) => 'XYZ'[i] + ' ' + v.toFixed(2)).join('   ') + ' m' : missingText;
+  if (info.textContent !== text) info.textContent = text;
+  info.hidden = !text;
+}
+
+function showPointCount(count, frame) {
+  const label = count.toLocaleString('en-US') + ' 个有效点 · ' + frame + ' · Z 轴朝上';
+  if (el('stats').textContent !== label) el('stats').textContent = label;
+}
+
 function updateEnter() {
-  const disabled = !cloudReady || !xrAvailable || loading || startingXR || renderer.xr.isPresenting;
+  const disabled = !cloudReady || (!!stopWatching && !liveSession) || !xrAvailable || loading || startingXR || renderer.xr.isPresenting;
   el('enter').disabled = disabled;
   el('learn').disabled = disabled;
 }
@@ -302,6 +436,7 @@ async function load(name, getBytes) {
       try {
         if (event.data.error) throw Error(event.data.error);
         display(event.data.cloud, name);
+        showDrone(null);
         finish();
       } catch (error) { finish(error.message); }
     };
@@ -316,20 +451,114 @@ async function load(name, getBytes) {
   }
 }
 
+let hasRecording = false, playingRecording = false;
+function updateSourceButton() {
+  el('live').textContent = playingRecording ? '从头重播' : stopWatching ? '暂停接收' :
+    hasRecording ? '播放飞行记录' : '实时点云';
+  el('live').setAttribute('aria-pressed', String(!!stopWatching));
+  el('stop-replay').hidden = !playingRecording;
+  el('download-map').hidden = !hasRecording;
+  input.setUIState({replayAvailable: hasRecording || playingRecording, playingRecording});
+}
+
+async function discoverRecording() {
+  try { hasRecording = await recordingAvailable(); }
+  catch { hasRecording = false; }
+  updateSourceButton();
+}
+
+function endLive() {
+  stopWatching?.();
+  stopWatching = liveSession = null;
+  playingRecording = false;
+  updateSourceButton();
+  input.setUIState({liveStatus: ''});
+  updateEnter();
+}
+
+function startSource(recording) {
+  endLive();
+  ++generation;
+  worker?.terminate();
+  loading = false;
+  playingRecording = recording;
+  message(recording ? '正在读取第一帧…' : '等待无人机点云，当前预览会在收到地图后替换。');
+  showDrone(null);
+  let lastDockUpdate = -Infinity;
+  function statusChanged(status, stale = false) {
+    if (stale) showDrone(null, '等待新的里程计与点云');
+    message(status);
+    const now = performance.now();
+    if (!recording || now - lastDockUpdate >= 500 || !status.startsWith('飞行记录回放')) {
+      input.setUIState({liveStatus: status});
+      lastDockUpdate = now;
+    }
+  }
+  if (recording) {
+    let map;
+    stopWatching = playRecording((meta, rows, pose) => {
+      if (!map) {
+        map = createReplayMap(meta);
+        map.append(rows);
+        display({...map, encoding: meta.frame}, 'FAST-LIO 探索回放');
+        liveSession = meta;
+        updateEnter();
+      } else {
+        map.append(rows);
+        showPointCount(map.geometry.drawRange.count, meta.frame);
+      }
+      showDrone(pose, meta.version === 3 ? '当前扫描无同步里程计' : '此记录没有可用的同坐标系里程计');
+    }, statusChanged);
+  } else {
+    stopWatching = watchLiveMap(cloud => {
+      display(cloud, 'FAST-LIO 实时探索', true);
+      showDrone(cloud.live.pose, '当前扫描无同步里程计');
+      updateEnter();
+    }, statusChanged);
+  }
+  updateSourceButton();
+  updateEnter();
+}
+
+function stopSource() {
+  const hint = playingRecording ? '已停止回放' : '已暂停接收';
+  endLive();
+  message(cloudReady ? hint + '，保留当前地图。' : '');
+  input.setUIState({liveStatus: hint});
+  if (!cloudReady) loadSample();
+}
+
+el('live').onclick = async () => {
+  if (stopWatching && !playingRecording) return stopSource();
+  if (playingRecording) return startSource(true);
+  const id = generation;
+  await discoverRecording();
+  if (id === generation) startSource(hasRecording);
+};
+el('stop-replay').onclick = stopSource;
+discoverRecording();
+window.addEventListener('focus', discoverRecording);
+
 el('file').onchange = event => {
   const file = event.target.files[0];
   event.target.value = '';
-  if (file) load(file.name, () => {
+  if (!file) return;
+  endLive();
+  load(file.name, () => {
     if (file.size > MAX_BYTES) throw Error('单个文件上限为 128 MiB');
     return file.arrayBuffer();
   });
 };
 
-load('field-20261127.pcd', async () => {
-  const res = await fetch('/maps/field-20261127.pcd');
-  if (!res.ok) throw Error('样例读取失败，可以使用「打开 PCD」选择文件');
-  return res.arrayBuffer();
-});
+function loadSample() {
+  load('field-20261127.pcd', async () => {
+    const res = await fetch('/maps/field-20261127.pcd');
+    if (!res.ok) throw Error('样例读取失败，可以使用「打开 PCD」选择文件');
+    return res.arrayBuffer();
+  });
+}
+if (new URLSearchParams(location.search).get('replay') === '1') startSource(true);
+else loadSample();
 
 const direction = new THREE.Vector3();
 function computeFrontTarget(pose) {
@@ -382,6 +611,7 @@ renderer.setAnimationLoop((time, frame) => {
   const dt = prevLoopTime ? Math.min(0.05, Math.max(0, (time - prevLoopTime) / 1000)) : 0;
   prevLoopTime = time;
   if (surface) surface.update(time * 0.001);
+  if (lastDronePose) updateDrone(lastDronePose, cloudCenter, displayScale, surface?.base?.position.y ?? -0.1, time);
 
   if (frame) {
     if (pendingPlacement) {
@@ -409,12 +639,12 @@ renderer.setAnimationLoop((time, frame) => {
 
     input.refreshCoordinates(time);
     pointMaterial.uniforms.xrMode.value = 1;
-    pointMaterial.uniforms.pixelScale.value = 1.95 * Math.sqrt(table.scale.x);
+    pointMaterial.uniforms.pixelScale.value = 2.6 * Math.pow(table.scale.x, 0.78);
   } else {
     if (autoSpin && !picking) table.rotation.y += dt * 0.28;
     controls.update();
     pointMaterial.uniforms.xrMode.value = 0;
-    pointMaterial.uniforms.pixelScale.value = renderer.domElement.height * 0.00088;
+    pointMaterial.uniforms.pixelScale.value = renderer.domElement.height * 0.00105;
   }
   pointMaterial.uniforms.pointSize.value = pointSize;
   renderer.render(scene, camera);
@@ -452,6 +682,7 @@ async function enterXR(withLesson) {
     recenterAnim = null;
     controls.enabled = false;
     await renderer.xr.setSession(session);
+    if (playingRecording) startSource(true);
     if (withLesson) {
       probing = true;
       input.startLesson();

@@ -3,6 +3,7 @@ import * as T from 'three';
 export const DOCK_BUTTONS = [
   {id: 'probe', label: '指尖坐标', icon: 'pick'},
   {id: 'lesson', label: '练习', icon: 'lesson'},
+  {id: 'slice', label: '完整', icon: 'slice'},
   {id: 'sizeDown', label: '点小', icon: 'minus'},
   {id: 'sizeUp', label: '点大', icon: 'plus'},
   {id: 'palette', label: '配色', icon: 'palette'},
@@ -10,11 +11,17 @@ export const DOCK_BUTTONS = [
   {id: 'base', label: '底座', icon: 'base'}
 ];
 
+const REPLAY_BUTTONS = [
+  {id: 'replay', label: '从头重播', icon: 'replay'},
+  {id: 'stopReplay', label: '停止回放', icon: 'stop'}
+];
+const ALL_BUTTONS = [...DOCK_BUTTONS, ...REPLAY_BUTTONS];
+
 export const DOCK_LAYOUT = {
-  width: 0.44,
+  width: 0.48,
   height: 0.068,
   padX: 0.014,
-  gap: 0.008,
+  gap: 0.007,
   hitDepth: 0.085,
   pokeDepth: 0.024,
   hitPadY: 0.016,
@@ -22,6 +29,9 @@ export const DOCK_LAYOUT = {
   guardPadY: 0.065,
   guardDepth: 0.11
 };
+
+const replayLayout = {...DOCK_LAYOUT, width: .21};
+const replayY = -.082;
 
 /**
  * Pure hit-test in dock-local coordinates (origin at dock center, +X right, +Y up, +Z toward viewer).
@@ -97,6 +107,25 @@ function drawIcon(ctx, icon, cx, cy, r, color) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('?', cx, cy + 2);
+  } else if (icon === 'slice') {
+    // Architectural roof-cut section icon
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.72, cy + r * 0.65);
+    ctx.lineTo(cx - r * 0.72, cy + r * 0.02);
+    ctx.lineTo(cx + r * 0.72, cy + r * 0.02);
+    ctx.lineTo(cx + r * 0.72, cy + r * 0.65);
+    ctx.stroke();
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.88, cy - r * 0.14);
+    ctx.lineTo(cx + r * 0.88, cy - r * 0.14);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.56, cy - r * 0.34);
+    ctx.lineTo(cx, cy - r * 0.78);
+    ctx.lineTo(cx + r * 0.56, cy - r * 0.34);
+    ctx.stroke();
   } else if (icon === 'minus') {
     ctx.beginPath();
     ctx.arc(cx, cy, r * 0.78, 0, Math.PI * 2);
@@ -135,6 +164,17 @@ function drawIcon(ctx, icon, cx, cy, r, color) {
     ctx.lineTo(cx + r * 0.88, cy - r * 0.14);
     ctx.lineTo(cx + r * 0.42, cy - r * 0.14);
     ctx.stroke();
+  } else if (icon === 'replay') {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * .7, -Math.PI * .75, Math.PI * .94);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx - r * .48, cy - r * .9);
+    ctx.lineTo(cx - r * .52, cy - r * .35);
+    ctx.lineTo(cx + r * .02, cy - r * .36);
+    ctx.stroke();
+  } else if (icon === 'stop') {
+    ctx.fillRect(cx - r * .52, cy - r * .52, r * 1.04, r * 1.04);
   } else if (icon === 'base') {
     ctx.beginPath();
     ctx.moveTo(cx, cy - r * 0.55);
@@ -156,24 +196,24 @@ export function createXRDock(onAction) {
   const group = new T.Group();
   group.visible = false;
 
-  const W = 1320, H = 204;
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext('2d');
-  const texture = new T.CanvasTexture(canvas);
-  texture.colorSpace = T.SRGBColorSpace;
-  texture.anisotropy = 4;
-
-  const panelMat = new T.MeshBasicMaterial({
-    map: texture,
-    transparent: true,
-    depthWrite: false,
-    side: T.DoubleSide
-  });
-  const panel = new T.Mesh(new T.PlaneGeometry(DOCK_LAYOUT.width, DOCK_LAYOUT.height), panelMat);
-  panel.renderOrder = 20;
-  group.add(panel);
+  const H = 204;
+  function createRow(layout, buttons, indexOffset, y) {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(3000 * layout.width);
+    canvas.height = H;
+    const texture = new T.CanvasTexture(canvas);
+    texture.colorSpace = T.SRGBColorSpace;
+    texture.anisotropy = 4;
+    const panel = new T.Mesh(new T.PlaneGeometry(layout.width, layout.height),
+      new T.MeshBasicMaterial({map: texture, transparent: true, depthWrite: false, side: T.DoubleSide}));
+    panel.position.y = y;
+    panel.renderOrder = 20;
+    group.add(panel);
+    return {panel, ctx: canvas.getContext('2d'), W: canvas.width, texture, layout, buttons, indexOffset};
+  }
+  const toolsRow = createRow(DOCK_LAYOUT, DOCK_BUTTONS, 0, 0);
+  const replayRow = createRow(replayLayout, REPLAY_BUTTONS, DOCK_BUTTONS.length, replayY);
+  replayRow.panel.visible = false;
 
   // Subtle status strip floating just above the dock
   const SW = 1280, SH = 104;
@@ -208,7 +248,7 @@ export function createXRDock(onAction) {
 
   let confirmExitAt = null;
 
-  function drawDock(now) {
+  function drawRow({ctx, W, texture, layout, buttons, indexOffset}, now) {
     ctx.clearRect(0, 0, W, H);
     // Frosted dark-teal holographic glass bar
     const grad = ctx.createLinearGradient(0, 0, 0, H);
@@ -232,21 +272,22 @@ export function createXRDock(onAction) {
     ctx.lineTo(W - 36, 12);
     ctx.stroke();
 
-    const count = DOCK_BUTTONS.length;
-    const padX = (DOCK_LAYOUT.padX / DOCK_LAYOUT.width) * W;
-    const gap = (DOCK_LAYOUT.gap / DOCK_LAYOUT.width) * W;
+    const count = buttons.length;
+    const padX = (layout.padX / layout.width) * W;
+    const gap = (layout.gap / layout.width) * W;
     const usable = W - padX * 2;
     const btnW = (usable - gap * (count - 1)) / count;
     const btnH = H - 34;
     const btnY = 17;
 
-    DOCK_BUTTONS.forEach((btn, i) => {
+    buttons.forEach((btn, i) => {
       const x = padX + i * (btnW + gap);
-      const isHover = i === hovered;
-      const isFlash = i === flashIndex && now < flashUntil;
-      const isToggleOn = (btn.id === 'spin' && uiState.spin) || (btn.id === 'probe' && uiState.probing);
+      const isHover = i + indexOffset === hovered && enabled(i + indexOffset);
+      const isFlash = i + indexOffset === flashIndex && now < flashUntil;
+      const isToggleOn = (btn.id === 'spin' && uiState.spin) || (btn.id === 'probe' && uiState.probing) || (btn.id === 'slice' && uiState.sliceActive);
 
       ctx.save();
+      if (!enabled(i + indexOffset)) ctx.globalAlpha = .38;
       ctx.beginPath();
       ctx.roundRect(x, btnY, btnW, btnH, 20);
       if (isFlash) {
@@ -276,6 +317,8 @@ export function createXRDock(onAction) {
 
       let label = btn.label;
       if (btn.id === 'lesson' && uiState.lessonActive) label = confirmExitAt === null ? '退出练习' : '确认退出';
+      else if (btn.id === 'slice' && uiState.sliceLabel) label = uiState.sliceLabel;
+      else if (btn.id === 'replay' && !uiState.playingRecording) label = '从头播放';
       else if (btn.id === 'palette') label = uiState.paletteName;
       else if (btn.id === 'base') label = uiState.baseLabel;
       else if (btn.id === 'spin' && uiState.spin) label = '自转中';
@@ -289,10 +332,10 @@ export function createXRDock(onAction) {
     });
 
     texture.needsUpdate = true;
-    dirty = false;
   }
 
   function setStatus(text, active, scaleText) {
+    if (uiState.liveStatus) text = uiState.liveStatus + ' · ' + text;
     const key = `${text}|${active ? 1 : 0}|${scaleText}`;
     if (key === prevStatusKey) return;
     prevStatusKey = key;
@@ -339,7 +382,28 @@ export function createXRDock(onAction) {
   function setState(next) {
     if ('lessonActive' in next) confirmExitAt = null;
     Object.assign(uiState, next);
+    replayRow.panel.visible = !!uiState.replayAvailable;
     dirty = true;
+  }
+
+  function enabled(index) {
+    if (index < 0 || index >= ALL_BUTTONS.length) return false;
+    if (index < DOCK_BUTTONS.length) return true;
+    return replayRow.panel.visible && (ALL_BUTTONS[index].id !== 'stopReplay' || uiState.playingRecording);
+  }
+
+  const replayPoint = new T.Vector3();
+  function probeLocal(point) {
+    // Both meshes share a plane. In the gap choose the nearer row before applying hit padding.
+    if (replayRow.panel.visible && point.y < replayY / 2) {
+      replayPoint.copy(point);
+      replayPoint.y -= replayY;
+      const button = hitTestDockLocal(replayPoint, REPLAY_BUTTONS.length, replayLayout);
+      const index = button < 0 ? -1 : DOCK_BUTTONS.length + button;
+      return {index,
+        inGuard: isInDockGuardZone(replayPoint, replayLayout) || isInDockGuardZone(point)};
+    }
+    return {index: hitTestDockLocal(point), inGuard: isInDockGuardZone(point)};
   }
 
   function probeWorldPoint(worldPoint) {
@@ -347,8 +411,7 @@ export function createXRDock(onAction) {
     group.updateWorldMatrix(true, false);
     invMatrix.copy(group.matrixWorld).invert();
     localPt.copy(worldPoint).applyMatrix4(invMatrix);
-    const inGuard = isInDockGuardZone(localPt);
-    const index = inGuard ? hitTestDockLocal(localPt) : -1;
+    const {inGuard, index} = probeLocal(localPt);
     const poking = index >= 0 && Math.abs(localPt.z) <= DOCK_LAYOUT.pokeDepth;
     return {index, inGuard, poking};
   }
@@ -366,20 +429,20 @@ export function createXRDock(onAction) {
     if (!ray.intersectPlane(plane, hitPt)) return {index: -1, point: null};
     const dist = ray.origin.distanceTo(hitPt);
     if (dist < 0.02 || dist > 3.5) return {index: -1, point: null};
-    const idx = hitTestDockLocal(hitPt);
+    const idx = probeLocal(hitPt).index;
     if (idx < 0) return {index: -1, point: null};
     const worldHit = hitPt.clone().applyMatrix4(group.matrixWorld);
     return {index: idx, point: worldHit};
   }
 
   function trigger(index, now) {
-    if (index < 0 || index >= DOCK_BUTTONS.length) return false;
+    if (!enabled(index)) return false;
     if (now - lastTriggerAt < 320) return false;
     lastTriggerAt = now;
     flashIndex = index;
     flashUntil = now + 260;
     dirty = true;
-    const action = DOCK_BUTTONS[index].id;
+    const action = ALL_BUTTONS[index].id;
     if (action === 'lesson' && uiState.lessonActive) {
       if (confirmExitAt === null || now - confirmExitAt > 3500) {
         confirmExitAt = now;
@@ -416,7 +479,11 @@ export function createXRDock(onAction) {
       flashIndex = -1;
       dirty = true;
     }
-    if (dirty) drawDock(now);
+    if (dirty) {
+      drawRow(toolsRow, now);
+      if (replayRow.panel.visible) drawRow(replayRow, now);
+      dirty = false;
+    }
   }
 
   function hide() {

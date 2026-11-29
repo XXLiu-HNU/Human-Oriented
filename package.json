@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node serve.mjs",
+    "live": "/usr/bin/python3 scripts/live-cloud.py",
     "test": "node --test tests/*.test.mjs",
     "pico": "bash scripts/open-pico.sh",
     "pico:awake": "bash scripts/open-pico.sh --awake",

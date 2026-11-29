@@ -42,3 +42,7 @@ button:disabled{opacity:.45;cursor:default}
 .casting summary{cursor:pointer;width:fit-content}
 .casting p{margin:.7em 0 .35em}
 .casting a{color:#92ebd2}
+
+#download-map{color:#92ebd2;font-size:14px}
+
+#drone-info{width:100%;font-size:13px;color:#ffcd83;font-variant-numeric:tabular-nums}

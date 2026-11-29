@@ -13,6 +13,7 @@
 | `npm start` | 在电脑上启动预览，默认地址为 `http://localhost:8765/` |
 | `npm run cast:usb` | 通过 USB 在电脑上观看 PICO 官方投屏，终端保持运行 |
 | `npm run cast` | 在同一局域网的电脑上打开 PICO 投屏接收页 |
+| `npm run live` | 在地面端订阅已配准的 ROS 点云；加 `-- --bag 文件.bag` 可离线回放 |
 | `npm run pico:awake` | 调试时让摘下的头显保持唤醒，Ctrl+C 结束 |
 | `npm run pico` | 在服务运行时通过 USB 转发端口，并在已授权的 PICO 上打开页面 |
 
@@ -23,6 +24,7 @@
 | 相关文件 | 职责 |
 | --- | --- |
 | `viewer/pcd.mjs`、`viewer/worker.mjs` | 解析 PCD、处理坐标和强度，在工作线程中向主线程传回数组 |
+| `scripts/live-cloud.py`、`viewer/live.mjs`、`viewer/replay-map.mjs` | 单机 ROS / rosbag 观察端、实时地图快照、逐扫描回放与定长点云缓冲区 |
 | `viewer/main.mjs` | 加载和替换点云、点材质、桌面相机和 WebXR 会话 |
 | `viewer/manipulation.mjs`、`viewer/xr-input.mjs` | 前者处理捏合判定与沙盘变换，后者读取每帧输入并更新指尖与状态提示 |
 | `viewer/palm.mjs`、`viewer/lesson.mjs` | 掌心识别与跟随、四步交互练习 |

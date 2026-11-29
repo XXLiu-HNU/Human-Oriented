@@ -39,3 +39,31 @@ test('悬浮工具栏固定在观察者正前下方，不受沙盘缩放影响',
   assert.ok(right.position.x > viewerPos.x);
   assert.ok(Math.abs(right.yaw + Math.PI / 2) < 1e-6);
 });
+
+test('沉浸回放按钮支持手指和手柄，停止后仍可从头播放', async t => {
+  const {createXRDock} = await import('../viewer/xr-ui.mjs');
+  const {Vector3} = await import('three');
+  const doc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', {configurable: true,
+    value: {createElement: () => ({getContext: () => ({})})}});
+  t.after(() => doc ? Object.defineProperty(globalThis, 'document', doc) : delete globalThis.document);
+  const actions = [];
+  const dock = createXRDock(id => actions.push(id));
+  dock.group.visible = true;
+  const left = new Vector3(-.05, -.082, 0);
+  const right = new Vector3(.05, -.082, .2);
+  const towardsDock = new Vector3(0, 0, -1);
+  assert.equal(dock.probeWorldPoint(left).index, -1);
+  dock.setState({replayAvailable: true, playingRecording: true});
+  const poke = dock.probeWorldPoint(left);
+  assert.ok(poke.poking && poke.inGuard);
+  assert.ok(dock.trigger(poke.index, 1000));
+  const hit = dock.hitTestWorldRay(right, towardsDock);
+  assert.ok(dock.trigger(hit.index, 1500));
+  dock.setState({playingRecording: false});
+  assert.equal(dock.trigger(hit.index, 2000), false);
+  assert.ok(dock.trigger(poke.index, 2500));
+  assert.deepEqual(actions, ['replay', 'stopReplay', 'replay']);
+  dock.setState({replayAvailable: false});
+  assert.equal(dock.hitTestWorldRay(right, towardsDock).index, -1);
+});

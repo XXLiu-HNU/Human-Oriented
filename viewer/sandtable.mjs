@@ -68,13 +68,13 @@ export function createBase(width, depth, height, title = '') {
         float radial = length(n);
         float rimGlow = smoothstep(0.76, 1.0, edge);
         float sweep = 0.5 + 0.5 * sin(vLocal.y * 28.0 - uTime * 2.2);
-        vec3 baseCol = vec3(0.02, 0.10, 0.13);
+        vec3 baseCol = vec3(0.012, 0.045, 0.068);
         vec3 edgeIdle = vec3(0.18, 0.88, 0.82);
         vec3 edgeActive = vec3(1.0, 0.78, 0.42);
         vec3 edgeCol = mix(edgeIdle, edgeActive, uActive);
-        vec3 col = mix(baseCol, edgeCol, rimGlow * (0.45 + 0.25 * uActive));
-        col += edgeCol * sweep * 0.03 * (1.0 - radial * 0.5);
-        float alpha = clamp((0.72 + 0.20 * rimGlow + 0.06 * uActive) * uOpacity, 0.0, 0.94);
+        vec3 col = mix(baseCol, edgeCol, rimGlow * (0.42 + 0.25 * uActive));
+        col += edgeCol * sweep * 0.022 * (1.0 - radial * 0.5);
+        float alpha = clamp((0.88 + 0.08 * rimGlow + 0.04 * uActive) * uOpacity, 0.0, 0.96);
         gl_FragColor = vec4(col, alpha);
       }`
   });
