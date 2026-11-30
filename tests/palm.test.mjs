@@ -137,3 +137,129 @@ test('缓慢下放穿过胸前高度边界时继续跟随，真正放低才标�
   recall.update(1040, [], false, .1);
   assert.equal(recall.placed, false);
 });
+
+function fistHand(side) {
+  const source = openHand(side);
+  const sign = side === 'right' ? 1 : -1;
+  // Curl all four fingertips tightly back into the palm near/behind the proximal knuckles.
+  for (let i = 0; i < fingers.length; i++) {
+    source.hand.set(fingers[i] + '-finger-tip', new Vector3((.026 - i * .017) * sign, 1.292, -.255));
+  }
+  source.hand.set('thumb-tip', new Vector3(.034 * sign, 1.305, -.265));
+  return source;
+}
+
+test('握拳识别区分张掌、单指弯曲、捏合与放低手腕', () => {
+  for (const side of ['left', 'right']) {
+    assert.equal(palm.readFistPose(openHand(side), frame, {}, eye), null);
+    const fist = fistHand(side);
+    const center = palm.readFistPose(fist, frame, {}, eye);
+    assert.ok(center?.isVector3 && Math.abs(center.x) < .01);
+    // Extending one finger breaks the fist
+    fist.hand.get('index-finger-tip').z = -.35;
+    assert.equal(palm.readFistPose(fist, frame, {}, eye), null);
+    // Lowering below waist/chest threshold ignores resting fists
+    const lowFist = fistHand(side);
+    for (const p of lowFist.hand.values()) p.y = eye.y - .60;
+    assert.equal(palm.readFistPose(lowFist, frame, {}, eye), null);
+  }
+});
+
+test('掌心托举时握拳将沙盘坍缩收起，未托举时握拳不会误收起；收起后握拳转张开重新展开托举', () => {
+  const table = new Group();
+  table.position.set(0, 1.1, -.85);
+  table.rotation.y = .42;
+  const recall = new palm.PalmRecall(table);
+  const fistPos = handPos.clone();
+
+  // Making a fist while NOT carrying must never stow the floating map
+  recall.update(0, [{source: handA, position: null, fist: fistPos}], false, .105);
+  recall.update(80, [{source: handA, position: null, fist: fistPos}], false, .105);
+  assert.equal(recall.stowed, false);
+  assert.equal(table.visible, true);
+
+  // Summon onto palm (600 ms dwell + settle to mini palm scale)
+  assert.deepEqual(hold(recall, 100, 1100, [candidate()]), [700]);
+  assert.equal(recall.carrying, true);
+  assert.ok(table.scale.x < .3);
+
+  // Realistic transition: 2 frames of half-curled fingers (position: null, fist: null) -> fist
+  recall.update(1120, [{source: handA, position: null, fist: null}], false, .105);
+  recall.update(1140, [{source: handA, position: null, fist: null}], false, .105);
+  recall.update(1160, [{source: handA, position: null, fist: fistPos}], false, .105);
+  assert.equal(recall.stowed, false); // Waiting brief confirmation
+  recall.update(1200, [{source: handA, position: null, fist: fistPos}], false, .105);
+  assert.equal(recall.stowed, true);
+  assert.equal(recall.justStowed, true);
+  assert.equal(recall.carrying, false);
+
+  // During collapse animation table shrinks, then hides completely after 260 ms
+  recall.update(1320, [{source: handA, position: null, fist: fistPos}], false, .105);
+  assert.equal(table.visible, true);
+  assert.ok(table.scale.x < .15);
+  recall.update(1480, [{source: handA, position: null, fist: null}], false, .105);
+  assert.equal(table.visible, false);
+
+  // Merely raising an open palm without first making a fist stays stowed
+  hold(recall, 1520, 2180, [candidate(handB)]);
+  assert.equal(recall.stowed, true);
+  assert.equal(table.visible, false);
+
+  // Fist -> intermediate uncurl -> open palm unstows and blooms onto palm in carrying mode
+  recall.update(2220, [{source: handB, position: null, fist: fistPos}], false, .105);
+  assert.equal(recall.fistArmed, true);
+  recall.update(2260, [{source: handB, position: null, fist: null}], false, .105);
+  const reopened = recall.update(2300, [candidate(handB, handPos)], false, .105);
+  assert.equal(reopened, true);
+  assert.equal(recall.justUnstowed, true);
+  assert.equal(recall.stowed, false);
+  assert.equal(recall.carrying, true);
+  assert.equal(table.visible, true);
+  assert.ok(Math.abs(table.rotation.y - .42) < 1e-6);
+
+  // Smoothly grows back to mini carrying scale above the palm
+  hold(recall, 2320, 3000, [candidate(handB, handPos)]);
+  assert.ok(Math.abs(table.scale.x - .225) < .01);
+});
+
+test('手背朝上握拳及指尖被遮挡推测(emulatedPosition)时均可稳定识别，翻掌过程不会中断蓄能与收放', () => {
+  const fist = fistHand('right');
+  // Flip hand palm-down (back-of-hand up, avoiding PICO's palm-up system menu gesture)
+  for (const p of fist.hand.values()) p.x *= -1;
+  // Real WebXR joints return DOMPointReadOnly ({x, y, z, w} without Vector3 methods)
+  const occludedFrame = {
+    getJointPose: position => ({
+      transform: {position: {x: position.x, y: position.y, z: position.z, w: 1}},
+      emulatedPosition: true
+    })
+  };
+  const fistPos = palm.readFistPose(fist, occludedFrame, {}, eye);
+  assert.ok(fistPos?.isVector3);
+
+  // If tracking is truly lost (getJointPose returns null), returns null
+  const lostFrame = {getJointPose: () => null};
+  assert.equal(palm.readFistPose(fist, lostFrame, {}, eye), null);
+
+  // Carrying -> wrist flips palm-down (position: false at chest height) into fist -> stows cleanly!
+  const table = new Group();
+  const recall = new palm.PalmRecall(table);
+  hold(recall, 0, 1000, [candidate()]);
+  assert.equal(recall.carrying, true);
+  recall.update(1020, [{source: handA, position: false, center: handPos, fist: null}], false, .1);
+  recall.update(1050, [{source: handA, position: false, center: handPos, fist: fistPos}], false, .1);
+  recall.update(1090, [{source: handA, position: false, center: handPos, fist: fistPos}], false, .1);
+  assert.equal(recall.stowed, true);
+
+  // Wait past collapse, release fist, then hold palm-down fist -> flip wrist (position: false) -> open palm!
+  recall.update(1500, [{source: handA, position: false, center: handPos, fist: null}], false, .1);
+  recall.update(1560, [{source: handA, position: false, center: handPos, fist: fistPos}], false, .1);
+  assert.equal(recall.fistArmed, true);
+  // Mid-flip frames where palm is still rotating upward (position: false, fist: null) must NOT cancel arming!
+  recall.update(1680, [{source: handA, position: false, center: handPos, fist: null}], false, .1);
+  assert.equal(recall.fistArmed, true);
+  const bloomed = recall.update(1820, [candidate(handA, handPos)], false, .1);
+  assert.equal(bloomed, true);
+  assert.equal(recall.stowed, false);
+  assert.equal(recall.carrying, true);
+  assert.equal(table.visible, true);
+});

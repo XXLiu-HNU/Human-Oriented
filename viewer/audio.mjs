@@ -58,6 +58,15 @@ export function createSoundFX() {
       tone(523.25, 523.25, 0.18, 0, 0.15, 'sine');
       tone(783.99, 783.99, 0.22, 0.065, 0.15, 'triangle');
       tone(1046.5, 1046.5, 0.28, 0.125, 0.12, 'sine');
+    } else if (kind === 'stow') {
+      // Sci-fi downward holographic collapse chime
+      tone(880.0, 523.25, 0.14, 0, 0.14, 'triangle');
+      tone(587.33, 261.63, 0.20, 0.055, 0.13, 'sine');
+    } else if (kind === 'unstow') {
+      // Luminous upward holographic bloom chord
+      tone(392.0, 587.33, 0.16, 0, 0.14, 'sine');
+      tone(587.33, 880.0, 0.20, 0.055, 0.15, 'triangle');
+      tone(880.0, 1174.66, 0.28, 0.11, 0.13, 'sine');
     } else if (kind === 'step') {
       tone(659.25, 659.25, 0.13, 0, 0.14, 'sine');
       tone(880.0, 880.0, 0.21, 0.085, 0.16, 'triangle');

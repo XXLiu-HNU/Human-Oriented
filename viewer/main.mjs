@@ -30,6 +30,7 @@ const sizeInput = el('size');
 const modeBtn = el('view-mode');
 const sliceBtn = el('slice');
 const paletteBtn = el('palette');
+const baseBtn = el('base-style');
 const spinBtn = el('spin');
 const heightKeyBar = document.querySelector('.height-key b');
 
@@ -209,6 +210,7 @@ const pointMaterial = new THREE.ShaderMaterial({
         col = mix(col, vec3(1.0, 0.96, 0.78), cutBand * 0.85);
       }
 
+      col = col / (vec3(1.0) + col * 0.14);
       gl_FragColor = vec4(col, 1.0);
     }`
 });
@@ -272,6 +274,10 @@ function syncUIState() {
   if (spinBtn) {
     spinBtn.textContent = autoSpin ? '停止自转' : '自动旋转';
     spinBtn.classList.toggle('active', autoSpin);
+  }
+  if (baseBtn) {
+    baseBtn.textContent = '底座：' + BASE_LABELS[baseStyle];
+    baseBtn.classList.toggle('active', baseStyle === 0);
   }
   if (surface) surface.setStyle(baseStyle);
   const pickEl = el('pick');
@@ -372,9 +378,11 @@ sizeInput.oninput = event => {
 if (modeBtn) modeBtn.onclick = () => handleAction('mode');
 if (sliceBtn) sliceBtn.onclick = () => handleAction('slice');
 if (paletteBtn) paletteBtn.onclick = () => handleAction('palette');
+if (baseBtn) baseBtn.onclick = () => handleAction('base');
 if (spinBtn) spinBtn.onclick = () => handleAction('spin');
 
 function resetPreview() {
+  table.visible = true;
   table.scale.setScalar(1);
   if (surface) surface.setActive(false);
   table.position.set(0, 0, 0);
@@ -737,7 +745,7 @@ let prevLoopTime = 0;
 renderer.setAnimationLoop((time, frame) => {
   const dt = prevLoopTime ? Math.min(0.05, Math.max(0, (time - prevLoopTime) / 1000)) : 0;
   prevLoopTime = time;
-  if (surface) surface.update(time * 0.001);
+  if (surface) surface.update(time * 0.001, table.scale.x);
   holoCloudLayer.update(!!frame, dt, renderer.domElement.height);
   if (lastDronePose) updateDrone(lastDronePose, cloudCenter, displayScale, surface?.base?.position.y ?? -0.1, time);
 
@@ -762,8 +770,8 @@ renderer.setAnimationLoop((time, frame) => {
     }
 
     const activeCount = input.update(frame, renderer.xr.getReferenceSpace(), time, surface);
-    if (activeCount > 0 || input.palmCarrying) recenterAnim = null;
-    if (autoSpin && activeCount === 0 && !input.palmCarrying && !recenterAnim) table.rotation.y += dt * 0.28;
+    if (activeCount > 0 || input.palmCarrying || input.stowed) recenterAnim = null;
+    if (autoSpin && activeCount === 0 && !input.palmCarrying && !input.stowed && !recenterAnim) table.rotation.y += dt * 0.28;
 
     input.refreshCoordinates(time);
     pointMaterial.uniforms.xrMode.value = 1;
@@ -782,7 +790,7 @@ renderer.setAnimationLoop((time, frame) => {
   }
 });
 
-const readyTip = '张开手，掌心朝上托回地图。捏合拖动，双手拉开放大，食指伸入读取坐标。';
+const readyTip = '张开手掌心朝上唤回沙盘，托举时握拳收起、握拳转张开唤出；捏合拖动，双手缩放，食指读取坐标。';
 async function checkXR() {
   try { xrAvailable = !!await navigator.xr?.isSessionSupported('immersive-ar'); }
   catch { xrAvailable = false; }

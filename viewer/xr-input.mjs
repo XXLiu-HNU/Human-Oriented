@@ -1,6 +1,6 @@
 import * as T from 'three';
 import {TableGesture, isHandInput, readInput} from './manipulation.mjs';
-import {PalmRecall, readPalmPose} from './palm.mjs';
+import {PalmRecall, readPalmPose, readFistPose} from './palm.mjs';
 import {createLesson} from './lesson.mjs';
 import {createXRDock} from './xr-ui.mjs';
 
@@ -108,9 +108,44 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates, insi
   progressRing.renderOrder = 24;
   progressRing.visible = false;
   scene.add(progressRing);
+
+  // Floating holographic energy seed orb shown above a closed fist when stowed & ready to bloom
+  const palmSeed = new T.Group();
+  const seedCore = new T.Mesh(
+    new T.OctahedronGeometry(0.015, 0),
+    new T.MeshBasicMaterial({color: 0xb8fff3, transparent: true, opacity: 0.95, depthTest: false})
+  );
+  const seedShell = new T.Mesh(
+    new T.OctahedronGeometry(0.024, 0),
+    new T.MeshBasicMaterial({
+      color: 0x38f7dc, wireframe: true, transparent: true, opacity: 0.72,
+      blending: T.AdditiveBlending, depthTest: false
+    })
+  );
+  const seedOrbitA = new T.Mesh(
+    new T.RingGeometry(0.031, 0.035, 40),
+    new T.MeshBasicMaterial({
+      color: 0x6efce4, side: T.DoubleSide, transparent: true, opacity: 0.85,
+      blending: T.AdditiveBlending, depthTest: false, depthWrite: false
+    })
+  );
+  const seedOrbitB = new T.Mesh(
+    new T.RingGeometry(0.040, 0.0435, 40),
+    new T.MeshBasicMaterial({
+      color: 0xffda88, side: T.DoubleSide, transparent: true, opacity: 0.70,
+      blending: T.AdditiveBlending, depthTest: false, depthWrite: false
+    })
+  );
+  palmSeed.add(seedCore, seedShell, seedOrbitA, seedOrbitB);
+  palmSeed.renderOrder = 25;
+  palmSeed.visible = false;
+  scene.add(palmSeed);
+
   let palmBurstAt = -Infinity;
+  let palmImplodeAt = -Infinity;
   const palmBurstPos = new T.Vector3();
   let wasChargingPalm = false;
+  let wasFistArmed = false;
   let prevGrabCount = 0;
   let wasProbeInside = false;
   let summoned = false, handGrabs = 0, grabHand = null, released = false;
@@ -118,6 +153,7 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates, insi
   function setLesson(active) {
     landingRing.visible = false;
     if (active) {
+      recall.unstowImmediate();
       recall.reset();
       lesson.start();
     } else lesson.stop();
@@ -150,6 +186,7 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates, insi
       ring,
       ringMat,
       palmPosition: new T.Vector3(),
+      fistPosition: new T.Vector3(),
       source: null,
       active: null,
       hoveredButton: -1,
@@ -216,8 +253,11 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates, insi
     probeBeacon.visible = false;
     recall.reset();
     progressRing.visible = false;
+    palmSeed.visible = false;
     palmBurstAt = -Infinity;
+    palmImplodeAt = -Infinity;
     wasChargingPalm = false;
+    wasFistArmed = false;
     prevGrabCount = 0;
     wasProbeInside = false;
     summoned = released = false;
@@ -242,7 +282,7 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates, insi
     raySource = null;
     for (const slot of slots) {
       slot.group.visible = false;
-      slot.source = slot.active = null;
+      slot.source = slot.handSource = slot.active = null;
       slot.hoveredButton = -1;
       slot.wasPressed = false;
       slot.wasPoking = false;
@@ -283,6 +323,7 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates, insi
           dock.trigger(rayHoveredButton, performance.now());
           return;
         }
+        recall.unstowImmediate();
         clear();
         recenter();
       }
@@ -308,13 +349,20 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates, insi
     }
 
     let hasHand = false, hasController = false;
-    for (const slot of slots) slot.next = null;
+    for (const slot of slots) {
+      slot.next = null;
+      slot.handSource = null;
+    }
     for (const source of frame.session.inputSources) {
       const side = source.handedness;
       if (side !== 'left' && side !== 'right') continue;
       const hand = isHandInput(source);
       const slot = slots[side === 'left' ? 0 : 1];
-      if (!hand && slot.next) continue;
+      if (source.hand) {
+        slot.handSource = source;
+        hasHand = true;
+      }
+      if (!hand && (slot.next || slot.handSource)) continue;
       let state = records.get(source);
       if (!state) {
         state = {
@@ -351,6 +399,20 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates, insi
     palmCandidates.length = 0;
     released = false;
     for (const slot of slots) {
+      // Read palm & fist poses BEFORE checking `state`, because in a back-of-hand or sideways fist
+      // the index fingertip is occluded (`emulatedPosition = true`), causing `readInput` to return false!
+      let fist = null;
+      if (slot.handSource && viewerPose) {
+        const following = recall.carrying && recall.source === slot.handSource;
+        slot.palmPosition.set(0, -99, 0);
+        const position = readPalmPose(slot.handSource, frame, space, viewerPos, slot.palmPosition, following);
+        fist = position ? null : readFistPose(slot.handSource, frame, space, viewerPos, slot.fistPosition);
+        const hasCenter = !!fist || slot.palmPosition.y > -50;
+        const center = fist || (hasCenter ? slot.palmPosition : null);
+        const dropped = !position && !fist && hasCenter && (slot.palmPosition.y - viewerPos.y < -0.52);
+        palmCandidates.push({source: slot.handSource, center, position, fist, dropped});
+      }
+
       if (slot.source && slot.next !== slot.source) {
         gesture.update(null, null);
         const old = records.get(slot.source);
@@ -442,14 +504,10 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates, insi
         inGuard || slot.dockLocked || slot.hoveredButton >= 0 || time < slot.suppressGrabUntil
       );
       // Slots are visited left then right, so a tracked right fingertip takes priority.
-      if (probing && slot.source.hand) measuredSource = slot.source;
+      if (probing && slot.source.hand && !recall.stowed) measuredSource = slot.source;
       if (slot.active && slot.source.hand && !state.pressed && state.canPinch) released = true;
-      if (slot.source.hand && viewerPose) {
-        const following = recall.carrying && recall.source === slot.source;
-        const position = readPalmPose(slot.source, frame, space, viewerPos, slot.palmPosition, following);
-        palmCandidates.push({source: slot.source, center: slot.palmPosition, position});
-      }
-      slot.active = state.pressed && !dockProtected ? state.filtered : null;
+      const suppressForPalmStow = recall.stowed || (!!fist && recall.isStowCandidate(slot.source.handedness, time));
+      slot.active = state.pressed && !dockProtected && !suppressForPalmStow ? state.filtered : null;
       slot.wasPressed = state.pressed;
       slot.wasPoking = isPoking;
 
@@ -494,14 +552,23 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates, insi
 
     const wasCarrying = recall.carrying;
     const blocked = count > 0 || slots.some(slot => slot.dockLocked || slot.wasPoking || slot.suppressGrabUntil > time);
-    summoned = recall.update(time, palmCandidates, blocked, -(surface?.base?.position.y ?? 0));
+    summoned = recall.update(time, palmCandidates, blocked, -(surface?.base?.position.y ?? 0), !lesson.active);
 
     carriedPalm = recall.carrying ? palmCandidates.find(entry => entry.source === recall.source)?.position : null;
     const chargingPalm = !!recall.source && !recall.carrying && recall.progress > 0;
     if (chargingPalm && !wasChargingPalm) sound?.play('palmStart');
     wasChargingPalm = chargingPalm;
 
-    if (summoned) {
+    if (recall.justStowed) {
+      sound?.play('stow');
+      palmBurstPos.copy(recall.stowCenter);
+      palmImplodeAt = time;
+    } else if (recall.justUnstowed) {
+      sound?.play('unstow');
+      const candidate = palmCandidates.find(entry => entry.source === recall.source);
+      if (candidate?.position) palmBurstPos.copy(candidate.position);
+      palmBurstAt = time;
+    } else if (summoned) {
       sound?.play('summon');
       const candidate = palmCandidates.find(entry => entry.source === recall.source);
       if (candidate?.position) palmBurstPos.copy(candidate.position);
@@ -509,6 +576,7 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates, insi
     }
 
     const burstElapsed = time - palmBurstAt;
+    const implodeElapsed = time - palmImplodeAt;
     if (chargingPalm) {
       const candidate = palmCandidates.find(entry => entry.source === recall.source);
       if (candidate?.position) {
@@ -522,18 +590,45 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates, insi
       } else {
         progressRing.visible = false;
       }
-    } else if (burstElapsed >= 0 && burstElapsed < 360) {
-      const u = burstElapsed / 360;
+    } else if (implodeElapsed >= 0 && implodeElapsed < 300) {
+      const u = implodeElapsed / 300;
+      progressRing.visible = true;
+      progressRing.position.copy(recall.stowCenter);
+      progressRing.position.y += 0.022 * (1 - u * 0.4);
+      progressRing.scale.setScalar(Math.max(0.18, 1.48 * (1 - u * 0.84)));
+      palmRingMat.uniforms.uProgress.value = 1;
+      palmRingMat.uniforms.uBurst.value = u * 0.85;
+      palmRingMat.uniforms.uTime.value = time * 0.001;
+    } else if (burstElapsed >= 0 && burstElapsed < 400) {
+      const u = burstElapsed / 400;
       progressRing.visible = true;
       progressRing.position.copy(palmBurstPos);
-      progressRing.position.y += 0.018 + 0.025 * u;
-      progressRing.scale.setScalar(1.05 + 0.65 * u);
+      progressRing.position.y += 0.018 + 0.028 * u;
+      progressRing.scale.setScalar(0.95 + 0.85 * u);
       palmRingMat.uniforms.uProgress.value = 1;
       palmRingMat.uniforms.uBurst.value = u;
       palmRingMat.uniforms.uTime.value = time * 0.001;
     } else {
       progressRing.visible = false;
     }
+
+    // Show floating holographic energy seed orb above closed fist when stowed & armed to bloom
+    if (recall.fistArmed) {
+      if (!wasFistArmed) sound?.play('palmStart');
+      const tSec = time * 0.001;
+      palmSeed.visible = true;
+      palmSeed.position.copy(recall.armedFistPos);
+      palmSeed.position.y += 0.046 + 0.005 * Math.sin(tSec * 4.5);
+      seedCore.rotation.set(tSec * 2.1, tSec * 3.2, 0);
+      seedShell.rotation.set(-tSec * 1.4, tSec * 2.0, tSec * 0.9);
+      seedOrbitA.rotation.set(Math.PI * 0.36 + Math.sin(tSec * 2.2) * 0.25, tSec * 2.6, 0);
+      seedOrbitB.rotation.set(-Math.PI * 0.32, -tSec * 1.9, Math.cos(tSec * 1.8) * 0.25);
+      const pulse = 1.05 + 0.12 * Math.sin(tSec * 6.0);
+      palmSeed.scale.setScalar(pulse);
+    } else {
+      palmSeed.visible = false;
+    }
+    wasFistArmed = recall.fistArmed;
     if (recall.carrying || wasCarrying) gesture.update(null, null);
     gesture.update(slots[0].active, slots[1].active);
     handGrabs = 0;
@@ -562,18 +657,26 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates, insi
     }
 
     let tip = '举起双手 · 请在系统设置开启手部追踪';
-    if (count === 2) tip = '双手调整中 · 拉开缩放，转动旋转';
+    if (recall.stowed) {
+      tip = recall.fistArmed
+        ? '全息能量核已就绪 · 翻掌张开五指即可展开沙盘'
+        : '沙盘已收起 · 胸前手背/虎口朝上握拳，再翻掌张开即可唤出';
+    } else if (recall.carrying) {
+      tip = '掌心托举中 · 翻掌握拳收起沙盘，放低手掌固定位置';
+    } else if (count === 2) tip = '双手调整中 · 拉开缩放，转动旋转';
     else if (count === 1) tip = '正在移动沙盘 · 松开手指固定位置';
     else if (bestHovered >= 0 || anyNearDock) tip = hasHand ? '食指轻点或捏合按钮 · 已防误触拖动' : '按扳机键 · 点击悬浮按钮';
-    else if (hasHand) tip = '单手捏合拖动 · 双手缩放旋转 · 食指轻点下方按钮';
+    else if (hasHand) tip = '单手捏合拖动 · 双手缩放旋转 · 掌心托举握拳可收起';
     else if (hasController) tip = '侧握拖动 · 扳机点按钮或复位 · 放下手柄可用手势';
 
     if (surface) {
-      surface.setActive(count > 0);
-      const scaleText = table.scale.x.toFixed(2) + '×';
-      if (!probeSource) {
-        if (probing && bestHovered < 0) tip = '请放下手柄，举起食指以读取 PCD 坐标';
-        dock.setStatus(tip, count > 0 || bestHovered >= 0, scaleText);
+      surface.setActive(count > 0 || recall.carrying);
+      const scaleText = recall.stowed ? '已收起' : table.scale.x.toFixed(2) + '×';
+      if (recall.stowed || (recall.carrying && probeSource === recall.source) || !probeSource) {
+        if (!recall.stowed && !recall.carrying && probing && bestHovered < 0) {
+          tip = '请放下手柄，举起食指以读取 PCD 坐标';
+        }
+        dock.setStatus(tip, count > 0 || bestHovered >= 0 || recall.carrying || recall.fistArmed, scaleText);
       }
       dock.tick(time);
     }
@@ -587,12 +690,19 @@ export function createXRInput(scene, table, onAction, fingertipCoordinates, insi
     anchorDock,
     get lessonActive() { return lesson.active; },
     get palmCarrying() { return recall.carrying; },
+    get stowed() { return recall.stowed; },
     startLesson() { setLesson(true); },
     stopLesson() { setLesson(false); },
     // Called after all table transforms for this frame (including auto-rotation).
     refreshCoordinates(time) {
       if (!dock.group.visible) return;
-      const point = probeSource && probing ? fingertipCoordinates(records.get(probeSource).indexTip) : null;
+      if (recall.stowed) {
+        landingRing.visible = false;
+        probeBeacon.visible = false;
+        return;
+      }
+      const point = probeSource && probing && (!recall.carrying || probeSource !== recall.source)
+        ? fingertipCoordinates(records.get(probeSource).indexTip) : null;
       const probeIn = !!point && insideCloud(point);
       if (probeIn && !wasProbeInside && handGrabs === 0) sound?.play('probe');
       wasProbeInside = probeIn;

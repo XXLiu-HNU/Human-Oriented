@@ -62,7 +62,10 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
     uContourStep: {value: 2.0},
     uPointScale: {value: 1.0},
     uViewportHeight: {value: 720.0},
-    uXrMode: {value: 0.0}
+    uXrMode: {value: 0.0},
+    uHasClip: {value: 0.0},
+    uClipMin: {value: new T.Vector3(-1e6, -1e6, -1e6)},
+    uClipMax: {value: new T.Vector3(1e6, 1e6, 1e6)}
   };
 
   function applySlice() {
@@ -123,6 +126,9 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
           uniform float uPointScale;
           uniform float uViewportHeight;
           uniform float uXrMode;
+          uniform float uHasClip;
+          uniform vec3 uClipMin;
+          uniform vec3 uClipMax;
 
           out vec3 vLocalPos;
           out vec3 vWorldPos;
@@ -132,9 +138,25 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
           out vec4 vGeom;
           out float vSplatRadiusEye;
           out vec2 vProjDepth;
+          out float vEdgeFade;
 
           void main() {
             vLocalPos = aCenter + position;
+            vEdgeFade = 1.0;
+            if (uHasClip > 0.5) {
+              vec3 span = max(vec3(0.2), uClipMax - uClipMin);
+              vec3 normBox = (vLocalPos - uClipMin) / span;
+              if (any(lessThan(normBox, vec3(0.0))) || any(greaterThan(normBox, vec3(1.0)))) {
+                gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+                gl_PointSize = 0.0;
+                vEdgeFade = 0.0;
+                return;
+              }
+              vec2 horizMargin = min(normBox.xz, 1.0 - normBox.xz);
+              float minMargin = min(horizMargin.x, horizMargin.y);
+              vEdgeFade = smoothstep(0.0, 0.045, minMargin) * smoothstep(0.0, 0.02, normBox.y);
+            }
+
             vLocalNormal = normalize(aNormal + vec3(0.0, 1e-4, 0.0));
             vGeom = aGeom;
             vProjDepth = vec2(projectionMatrix[2][2], projectionMatrix[3][2]);
@@ -154,9 +176,9 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
 
             float eyeDist = max(0.03, -mv.z);
             float projPx = (worldR * projectionMatrix[1][1] * uViewportHeight) / eyeDist;
-            float minPx = mix(1.8, 2.2, uXrMode);
-            float maxPx = mix(5.8, 7.2, uXrMode);
-            gl_PointSize = clamp(projPx, minPx, maxPx);
+            float minPx = mix(1.8, 2.1, uXrMode);
+            float maxPx = mix(5.6, 6.8, uXrMode);
+            gl_PointSize = clamp(projPx, minPx, maxPx) * (0.45 + 0.55 * vEdgeFade);
           }
         `,
         fragmentShader: /* glsl */ `
@@ -177,11 +199,12 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
           in vec4 vGeom;
           in float vSplatRadiusEye;
           in vec2 vProjDepth;
+          in float vEdgeFade;
 
           out vec4 outColor;
 
           void main() {
-            if (vLocalPos.y > uSliceMax) discard;
+            if (vEdgeFade <= 0.01 || vLocalPos.y > uSliceMax) discard;
 
             // Soft circular Gaussian-paraboloid splat mask
             vec2 uv = (gl_PointCoord - 0.5) * 2.0;
@@ -209,76 +232,84 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
             float vertness = 1.0 - upness;                                   // facades, poles, trunks
             float foliage = smoothstep(0.20, 0.58, scatter) * (1.0 - upness * 0.65);
 
-            // Luminous holographic shading: preserves volumetric AO while staying bright & radiant
+            // Luminous holographic shading: preserves volumetric AO while staying airy & dimensional
             vec3 keyDir = normalize(vec3(0.55, 0.80, 0.42));
             vec3 fillDir = normalize(vec3(-0.60, 0.35, -0.52));
             float keyDiff = max(dot(N, keyDir), 0.0);
             float fillDiff = max(dot(N, fillDir), 0.0);
-            float shade = (0.48 + 0.40 * keyDiff + 0.16 * fillDiff) * mix(0.45, 1.15, ao);
-            float fresnel = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 2.1);
+            float shade = (0.46 + 0.38 * keyDiff + 0.16 * fillDiff) * mix(0.48, 1.10, ao);
+            float fresnel = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 2.2);
 
             vec3 baseCol;
             if (uPreset < 0.5) {
-              // 0: 星际全息青 (Prometheus / Blade Runner Luminous Cyan-Ice)
-              vec3 groundCol = mix(vec3(0.04, 0.28, 0.52), vec3(0.10, 0.58, 0.82), smoothstep(0.0, 0.55, hNorm));
-              vec3 structCol = mix(vec3(0.14, 0.74, 0.98), vec3(0.74, 0.98, 1.00), smoothstep(0.05, 0.82, hNorm));
-              vec3 treeCol   = mix(vec3(0.10, 0.72, 0.68), vec3(0.46, 1.00, 0.90), smoothstep(0.08, 0.80, hNorm));
+              // 0: 星际全息青 — Bioluminescent Aqua-Mint Forest & Architecture (matching visual reference)
+              vec3 groundCol = mix(vec3(0.03, 0.34, 0.40), vec3(0.09, 0.68, 0.68), smoothstep(0.0, 0.52, hNorm));
+              vec3 structCol = mix(vec3(0.11, 0.82, 0.84), vec3(0.50, 0.98, 0.92), smoothstep(0.06, 0.85, hNorm));
+              vec3 treeCol   = mix(vec3(0.08, 0.80, 0.66), vec3(0.46, 1.00, 0.84), smoothstep(0.06, 0.82, hNorm));
 
-              baseCol = mix(groundCol, structCol, vertness * 0.88 + smoothstep(0.22, 0.70, hNorm) * 0.55);
-              baseCol = mix(baseCol, treeCol, foliage * 0.68);
-              // Laser reflectance illuminates road markings, window mullions, and architectural ribs
-              baseCol *= (0.76 + 0.68 * inten);
-              baseCol *= shade;
-              // Crisp luminous holographic rim & high-reflectance energy sparks
-              baseCol += vec3(0.22, 0.88, 1.00) * (fresnel * 0.45 + vertness * 0.18) * ao;
-              baseCol += vec3(0.82, 0.99, 1.00) * smoothstep(0.72, 1.0, inten) * 0.55;
+              baseCol = mix(groundCol, structCol, vertness * 0.84 + smoothstep(0.20, 0.72, hNorm) * 0.48);
+              baseCol = mix(baseCol, treeCol, foliage * 0.74);
+              // Balanced laser reflectance so bright walls retain rich cyan-emerald hue without blowing out
+              baseCol *= (0.74 + 0.44 * inten) * shade;
+              baseCol += vec3(0.18, 0.94, 0.88) * (fresnel * 0.36 + vertness * 0.13) * ao;
+              baseCol += vec3(0.66, 1.00, 0.94) * smoothstep(0.78, 1.0, inten) * 0.26;
             } else if (uPreset < 1.5) {
               // 1: 战术金蓝HUD (Iron Man Tactical Luminous Gold-Cyan)
-              vec3 groundCol = mix(vec3(0.04, 0.22, 0.44), vec3(0.10, 0.48, 0.74), smoothstep(0.0, 0.55, hNorm));
-              vec3 structCol = mix(vec3(0.12, 0.68, 0.96), vec3(0.55, 0.94, 1.00), smoothstep(0.04, 0.55, hNorm));
-              vec3 goldCol   = mix(vec3(1.00, 0.68, 0.16), vec3(1.00, 0.94, 0.66), smoothstep(0.28, 0.90, hNorm));
+              vec3 groundCol = mix(vec3(0.04, 0.26, 0.42), vec3(0.10, 0.54, 0.74), smoothstep(0.0, 0.55, hNorm));
+              vec3 structCol = mix(vec3(0.12, 0.72, 0.94), vec3(0.52, 0.94, 0.98), smoothstep(0.04, 0.58, hNorm));
+              vec3 goldCol   = mix(vec3(0.98, 0.68, 0.18), vec3(1.00, 0.92, 0.62), smoothstep(0.28, 0.90, hNorm));
 
-              float goldMask = clamp(smoothstep(0.32, 0.78, hNorm) * 0.90 + smoothstep(0.68, 0.96, inten) * 0.72, 0.0, 1.0);
-              baseCol = mix(groundCol, structCol, vertness * 0.85 + foliage * 0.45);
+              float goldMask = clamp(smoothstep(0.32, 0.78, hNorm) * 0.88 + smoothstep(0.70, 0.96, inten) * 0.65, 0.0, 1.0);
+              baseCol = mix(groundCol, structCol, vertness * 0.82 + foliage * 0.45);
               baseCol = mix(baseCol, goldCol, goldMask);
-              baseCol *= (0.78 + 0.62 * inten) * shade;
-              baseCol += mix(vec3(0.20, 0.86, 1.00), vec3(1.00, 0.82, 0.34), goldMask) * (fresnel * 0.48 + vertness * 0.16) * ao;
+              baseCol *= (0.75 + 0.46 * inten) * shade;
+              baseCol += mix(vec3(0.18, 0.86, 0.98), vec3(1.00, 0.82, 0.36), goldMask) * (fresnel * 0.38 + vertness * 0.13) * ao;
             } else {
               // 2: 暗夜激光雷达 (Cyberpunk Electric Silver-Cyan Reflectance)
-              vec3 darkBlue  = vec3(0.05, 0.19, 0.34);
-              vec3 electric  = vec3(0.38, 0.86, 1.00);
-              vec3 pureWhite = vec3(0.98, 1.00, 1.00);
-              vec3 refCol = inten < 0.58
-                ? mix(darkBlue, electric, inten / 0.58)
-                : mix(electric, pureWhite, (inten - 0.58) / 0.42);
-              baseCol = refCol * shade * 1.24;
-              baseCol += vec3(0.18, 0.86, 1.00) * (fresnel * 0.52 + vertness * 0.22 + hNorm * 0.18) * ao;
+              vec3 darkBlue  = vec3(0.05, 0.22, 0.36);
+              vec3 electric  = vec3(0.32, 0.86, 0.98);
+              vec3 iceMint   = vec3(0.86, 1.00, 0.98);
+              vec3 refCol = inten < 0.60
+                ? mix(darkBlue, electric, inten / 0.60)
+                : mix(electric, iceMint, (inten - 0.60) / 0.40);
+              baseCol = refCol * shade * 1.12;
+              baseCol += vec3(0.18, 0.88, 0.98) * (fresnel * 0.40 + vertness * 0.16 + hNorm * 0.14) * ao;
             }
 
-            // Crisp holographic elevation contour bands on ground & building heights
+            // Fine holographic elevation contour bands on ground & building heights
             float cPhase = abs(fract(vLocalPos.y / max(0.4, uContourStep) + 0.5) - 0.5);
-            float cLine = smoothstep(0.038, 0.0, cPhase) * (upness * 0.85 + vertness * 0.32);
-            vec3 contourTint = uPreset > 0.5 && uPreset < 1.5 ? vec3(0.48, 0.94, 1.0) : vec3(0.62, 0.98, 1.0);
-            baseCol = mix(baseCol, contourTint * 1.25, cLine * 0.44);
+            float cLine = smoothstep(0.026, 0.0, cPhase) * (upness * 0.78 + vertness * 0.24);
+            vec3 contourTint = uPreset > 0.5 && uPreset < 1.5 ? vec3(0.44, 0.94, 0.98) : vec3(0.48, 0.98, 0.90);
+            baseCol = mix(baseCol, contourTint, cLine * 0.30);
 
-            // Toggleable radial sci-fi holographic radar scan pulse
+            // Sleek LiDAR holographic radar scan wave (sharp front, soft trailing wake, zero whiteout)
             if (uScanEnabled > 0.5) {
               float radialDist = length(vLocalPos.xz);
               float maxR = max(12.0, uSceneSpan * 0.65);
-              float waveR = mod(uTime * (maxR * 0.22), maxR);
-              float dWave = abs(radialDist - waveR);
-              float wave = exp(-pow(dWave / max(0.8, maxR * 0.024), 2.0));
-              vec3 waveTint = uPreset > 0.5 && uPreset < 1.5 ? vec3(1.0, 0.84, 0.40) : vec3(0.48, 0.97, 1.0);
-              baseCol += waveTint * wave * 0.62;
+              float waveR = mod(uTime * (maxR * 0.20), maxR);
+              float signedD = waveR - radialDist;
+              float lead = exp(-pow(max(0.0, -signedD) / max(0.45, maxR * 0.012), 2.0));
+              float wake = exp(-max(0.0, signedD) / max(1.1, maxR * 0.036));
+              float wave = min(lead, 1.0) * step(signedD, 0.0) + wake * step(0.0, signedD);
+              vec3 waveTint = uPreset > 0.5 && uPreset < 1.5 ? vec3(1.0, 0.84, 0.40) : vec3(0.36, 0.98, 0.90);
+              baseCol += waveTint * wave * 0.30;
             }
 
             // Cutaway slice glowing rim
             float sliceRim = smoothstep(uSliceMax - 0.35, uSliceMax, vLocalPos.y);
-            baseCol += vec3(0.68, 0.99, 1.0) * sliceRim * 0.60;
+            baseCol += vec3(0.58, 0.99, 0.94) * sliceRim * 0.46;
 
             // Luminous holographic energy core (bright sparkling center, silky soft falloff)
-            float coreGlow = 0.86 + 0.34 * exp(-r2 * 2.2);
+            float coreGlow = (0.84 + 0.30 * exp(-r2 * 2.4)) * (0.65 + 0.35 * vEdgeFade);
             vec3 finalCol = baseCol * coreGlow;
+
+            // Hue-preserving soft-shoulder tone mapping: prevents harsh chalky white clipping in direct WebXR
+            float peak = max(finalCol.r, max(finalCol.g, finalCol.b));
+            if (peak > 0.76) {
+              float rolled = 0.76 + 0.22 * (1.0 - exp(-(peak - 0.76) * 1.95));
+              finalCol *= rolled / peak;
+              finalCol = mix(finalCol, vec3(0.80, 1.00, 0.95), smoothstep(1.18, 2.25, peak) * 0.30);
+            }
 
             outColor = vec4(finalCol, 1.0);
           }
@@ -338,10 +369,23 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
       const yMin = bMin[2] - cz;
       const yMax = bMax[2] - cz;
       const sceneSpan = Math.max(bMax[0] - bMin[0], bMax[1] - bMin[1]);
+      if (m.boundsMin && m.boundsMax) {
+        const spanX = Math.max(0.5, bMax[0] - bMin[0]);
+        const spanD = Math.max(0.5, bMax[1] - bMin[1]);
+        const spanY = Math.max(0.4, bMax[2] - bMin[2]);
+        const padX = spanX * 0.04;
+        const padZ = spanD * 0.04;
+        uniforms.uClipMin.value.set((bMin[0] - cx) - padX, yMin - spanY * 0.02, (cy - bMax[1]) - padZ);
+        uniforms.uClipMax.value.set((bMax[0] - cx) + padX, yMax + spanY * 0.28, (cy - bMin[1]) + padZ);
+        uniforms.uHasClip.value = 1.0;
+      } else {
+        uniforms.uHasClip.value = 0.0;
+      }
       return mountBuffers(positions, normals, attrs, count, yMin, yMax, sceneSpan, scale, m);
     },
     setFromCloud(cloud, scale) {
       clearCurrent();
+      uniforms.uHasClip.value = 0.0;
       const count = cloud?.count || 0;
       if (!count || !cloud.positions) return false;
       const srcPos = cloud.positions;

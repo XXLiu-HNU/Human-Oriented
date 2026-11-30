@@ -2,41 +2,53 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#102326">
+  <meta name="theme-color" content="#08161a">
   <title>点云沙盘 · PICO 4 Ultra</title>
   <link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css">
   <script type="importmap">{"imports":{"three":"/lib/three.module.js","three/addons/":"/addons/"}}</script>
 </head>
 <body>
-  <header><h1><span class="mark" aria-hidden="true"></span> 点云沙盘</h1><span class="device">PICO 4 Ultra</span></header>
+  <header>
+    <h1><span class="mark" aria-hidden="true"></span> 点云全息沙盘</h1>
+    <span class="device"><i></i> WebXR Spatial · PICO 4 Ultra</span>
+  </header>
   <main>
     <section id="stage" aria-label="三维点云预览">
-      <div class="scene-label"><i></i> 三维预览</div>
+      <div class="scene-label"><i></i> 第一视角 · 悬浮三维沙盘</div>
       <div class="tools">
         <button id="view-mode" class="active" title="切换 全息点云 / 原始点云">模式：全息点云</button>
         <button id="slice" title="高度剖切 / 掀顶">剖切：完整</button>
-        <button id="pick" aria-pressed="false">取点</button>
         <button id="palette" title="切换全息风格或点云配色">风格：星际全息青</button>
+        <button id="base-style" title="切换全息底座样式">底座：全底座</button>
+        <button id="pick" aria-pressed="false">取点</button>
         <button id="spin" title="切换自动旋转">自动旋转</button>
         <button id="reset" title="恢复初始视角">复位视角</button>
       </div>
-      <div class="hint">拖动旋转 · 滚轮或双指缩放</div>
+      <div class="hint">左键拖动旋转 · 滚轮或双指缩放 · 点击「取点」测量三维坐标</div>
       <div class="height-key" aria-label="点云配色从低到高"><span>低</span><b></b><span>高</span></div>
     </section>
     <section class="panel">
-      <div class="file"><span class="kicker">当前点云</span><h2 id="name">正在打开样例…</h2><p id="stats" aria-live="polite"></p></div>
-      <div class="actions"><label class="density">点大小<input id="size" type="range" min="65" max="180" value="100" aria-label="点大小"></label><label class="open">打开 PCD<input id="file" type="file" accept=".pcd,application/octet-stream"></label>
+      <div class="file">
+        <span class="kicker">ACTIVE POINT CLOUD · 当前点云</span>
+        <h2 id="name">正在打开样例…</h2>
+        <p id="stats" aria-live="polite"></p>
+      </div>
+      <div class="actions">
+        <label class="density"><span>点大小</span><input id="size" type="range" min="65" max="180" value="100" aria-label="点大小"></label>
+        <label class="open">打开 PCD<input id="file" type="file" accept=".pcd,application/octet-stream"></label>
         <button id="live" aria-pressed="false">实时点云</button>
         <a id="download-map" href="/replay/map.pcd" download="accumulated-map.pcd" hidden>下载累计 PCD</a>
         <button id="stop-replay" hidden>停止回放</button>
         <button id="learn" class="primary" disabled>新手练习</button>
-        <button id="enter" disabled>直接进入 <span aria-hidden="true">↗</span></button></div>
+        <button id="enter" class="enter-xr" disabled>直接进入 <span aria-hidden="true">↗</span></button>
+      </div>
       <output id="coordinate" aria-live="polite"></output>
       <p id="drone-info" hidden></p>
-      <p id="message" role="status"></p><p id="xr-info"></p>
+      <p id="message" role="status"></p>
+      <p id="xr-info"></p>
     </section>
     <details class="casting">
-      <summary>电脑观看头显画面</summary>
+      <summary>电脑观看头显画面（局域网 / USB 投屏说明）</summary>
       <p>让电脑和 PICO 连接同一局域网，在头显「快捷设置 → 投屏 → 投屏到浏览器」中查看接收地址。用电脑浏览器打开该地址，点击开始投屏，在头显中允许后即可观看。</p>
       <p>已接好 USB 线时，可在电脑项目目录运行 <code>npm run cast:usb</code>，打开有线投屏。保持头显 Wi-Fi 开启。</p>
       <a href="https://www.youtube.com/watch?v=JpOeWsIMrhg" target="_blank" rel="noopener">PICO 官方投屏演示 ↗</a>
