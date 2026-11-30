@@ -14,18 +14,19 @@ function header(bytes) {
     const [key, ...values] = line.split('#')[0].trim().split(/\s+/);
     lines[key.toUpperCase()] = values;
   }
-  const names = lines.FIELDS ?? lines.FIELD;
-  if (!names || !['x','y','z'].every(k => names.includes(k))) throw Error('缺少 x、y 或 z 字段');
+  const rawNames = lines.FIELDS ?? lines.FIELD;
+  const lowerNames = rawNames?.map(n => n.toLowerCase());
+  if (!lowerNames || !['x','y','z'].every(k => lowerNames.includes(k))) throw Error('缺少 x、y 或 z 字段');
   const points = Number(lines.POINTS?.[0] ?? (Number(lines.WIDTH) * Number(lines.HEIGHT)));
   if (!Number.isSafeInteger(points) || points < 1 || points > MAX_POINTS) throw Error('点数必须在 1 至 200 万之间');
   let stride = 0, columns = 0;
   const fields = {};
-  names.forEach((name, i) => {
+  lowerNames.forEach((name, i) => {
     const size = Number(lines.SIZE?.[i]), count = Number(lines.COUNT ? lines.COUNT[i] : 1);
     const type = lines.TYPE?.[i]?.toUpperCase();
     const read = readers[type + size];
     if (!read || !Number.isSafeInteger(count) || count < 1) throw Error('不支持的 PCD 字段类型或 COUNT');
-    fields[name] = {offset: stride, column: columns, width: size * count, read};
+    fields[name] = {offset: stride, column: columns, width: size * count, size, count, type, read};
     stride += size * count;
     columns += count;
   });
@@ -213,17 +214,39 @@ export function parsePCD(input) {
   if (bytes.length > MAX_BYTES) throw Error('单个文件上限为 128 MiB');
   const {fields, points, stride, columns, encoding, offset} = header(bytes);
   let body = bytes.subarray(offset);
+  const packedColorField = (fields.rgb?.width === 4 && fields.rgb.count === 1 ? fields.rgb : null) ||
+    (fields.rgba?.width === 4 && fields.rgba.count === 1 ? fields.rgba : null);
+  const splitR = fields.r || fields.red;
+  const splitG = fields.g || fields.green;
+  const splitB = fields.b || fields.blue;
+  const hasSplitRGB = !!(splitR && splitG && splitB && splitR.count === 1 && splitG.count === 1 && splitB.count === 1);
+  const hasColor = !!(packedColorField || hasSplitRGB);
+
   const raw = new Float64Array(points * 3);
   const brightness = new Float32Array(points);
+  const rgbBytes = hasColor ? new Uint8Array(points * 3) : null;
+  let maxChannel = 0;
+  const f32Scratch = new Float32Array(1);
+  const u32Scratch = new Uint32Array(f32Scratch.buffer);
+
   const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
   let count = 0, minI = Infinity, maxI = -Infinity;
-  function append(x, y, z, intensity) {
+  function append(x, y, z, intensity, r = 0, g = 0, b = 0) {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
     const values = [x, y, z];
     for (let axis = 0; axis < 3; axis++) {
       raw[count * 3 + axis] = values[axis];
       low[axis] = Math.min(low[axis], values[axis]);
       high[axis] = Math.max(high[axis], values[axis]);
+    }
+    if (rgbBytes) {
+      const c = count * 3;
+      rgbBytes[c] = r;
+      rgbBytes[c + 1] = g;
+      rgbBytes[c + 2] = b;
+      if (!Number.isFinite(intensity)) {
+        intensity = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+      }
     }
     brightness[count++] = intensity;
     if (Number.isFinite(intensity)) {
@@ -235,14 +258,46 @@ export function parsePCD(input) {
   if (encoding === 'ascii') {
     const text = new TextDecoder().decode(body);
     let rows = 0;
+    const rawFloats = hasSplitRGB && splitR.type === 'F' ? [] : null;
     for (const match of text.matchAll(/[^\r\n]+/g)) {
       const line = match[0].trim();
       if (!line || line.startsWith('#')) continue;
       const row = line.split(/\s+/);
       if (row.length !== columns || ++rows > points) throw Error('ASCII 记录的字段数或点数不符');
-      append(+row[fields.x.column], +row[fields.y.column], +row[fields.z.column], +row[fields.intensity?.column]);
+      let r = 0, g = 0, b = 0;
+      if (packedColorField) {
+        const val = +row[packedColorField.column];
+        let bits = 0;
+        if (packedColorField.type === 'F') {
+          f32Scratch[0] = val;
+          bits = u32Scratch[0];
+        } else {
+          bits = val >>> 0;
+        }
+        r = (bits >>> 16) & 0xff;
+        g = (bits >>> 8) & 0xff;
+        b = bits & 0xff;
+      } else if (hasSplitRGB) {
+        const rv = +row[splitR.column], gv = +row[splitG.column], bv = +row[splitB.column];
+        if (rawFloats) {
+          maxChannel = Math.max(maxChannel, rv, gv, bv);
+          rawFloats.push(rv, gv, bv);
+        } else {
+          r = Math.min(255, Math.max(0, Math.round(rv)));
+          g = Math.min(255, Math.max(0, Math.round(gv)));
+          b = Math.min(255, Math.max(0, Math.round(bv)));
+        }
+      }
+      append(+row[fields.x.column], +row[fields.y.column], +row[fields.z.column],
+        fields.intensity ? +row[fields.intensity.column] : NaN, r, g, b);
     }
     if (rows !== points) throw Error('ASCII 记录与声明点数不符');
+    if (rawFloats && rgbBytes) {
+      const scale = maxChannel <= 1.001 ? 255 : 1;
+      for (let i = 0; i < count * 3; i++) {
+        rgbBytes[i] = Math.min(255, Math.max(0, Math.round(rawFloats[i] * scale)));
+      }
+    }
   } else {
     const compressed = encoding === 'binary_compressed';
     if (compressed) {
@@ -256,11 +311,53 @@ export function parsePCD(input) {
     }
     if (body.length !== stride * points) throw Error('二进制数据长度与声明点数不符');
     const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
-    const read = (field, row) => view[field.read](compressed
-      ? field.offset * points + row * field.width : row * stride + field.offset, true);
+    const bytePos = (field, row) => compressed
+      ? field.offset * points + row * field.width : row * stride + field.offset;
+    const read = (field, row) => view[field.read](bytePos(field, row), true);
+    const rawFloats = hasSplitRGB && splitR.type === 'F' ? new Float32Array(points * 3) : null;
     for (let row = 0; row < points; row++) {
+      let r = 0, g = 0, b = 0;
+      if (packedColorField) {
+        // Read raw 32-bit word directly so 0xFFRRGGBB (RGBA alpha=255) never suffers Float32 NaN canonicalization.
+        const bits = view.getUint32(bytePos(packedColorField, row), true);
+        r = (bits >>> 16) & 0xff;
+        g = (bits >>> 8) & 0xff;
+        b = bits & 0xff;
+      } else if (hasSplitRGB) {
+        const rv = read(splitR, row), gv = read(splitG, row), bv = read(splitB, row);
+        if (rawFloats) {
+          const prevCount = count;
+          append(read(fields.x, row), read(fields.y, row), read(fields.z, row),
+            fields.intensity ? read(fields.intensity, row) : NaN, 0, 0, 0);
+          if (count > prevCount) {
+            const c = prevCount * 3;
+            rawFloats[c] = rv; rawFloats[c + 1] = gv; rawFloats[c + 2] = bv;
+            maxChannel = Math.max(maxChannel, rv, gv, bv);
+          }
+          continue;
+        }
+        r = Math.min(255, Math.max(0, Math.round(rv)));
+        g = Math.min(255, Math.max(0, Math.round(gv)));
+        b = Math.min(255, Math.max(0, Math.round(bv)));
+      }
       append(read(fields.x, row), read(fields.y, row), read(fields.z, row),
-        fields.intensity ? read(fields.intensity, row) : NaN);
+        fields.intensity ? read(fields.intensity, row) : NaN, r, g, b);
+    }
+    if (rawFloats && rgbBytes) {
+      const scale = maxChannel <= 1.001 ? 255 : 1;
+      for (let i = 0; i < count; i++) {
+        const c = i * 3;
+        const r = Math.min(255, Math.max(0, Math.round(rawFloats[c] * scale)));
+        const g = Math.min(255, Math.max(0, Math.round(rawFloats[c + 1] * scale)));
+        const b = Math.min(255, Math.max(0, Math.round(rawFloats[c + 2] * scale)));
+        rgbBytes[c] = r; rgbBytes[c + 1] = g; rgbBytes[c + 2] = b;
+        if (!fields.intensity) {
+          const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+          brightness[i] = lum;
+          minI = Math.min(minI, lum);
+          maxI = Math.max(maxI, lum);
+        }
+      }
     }
   }
 
@@ -293,5 +390,6 @@ export function parsePCD(input) {
       ? Math.min(1, Math.max(0, (brightness[i] - lowI) / (highI - lowI))) : 0.75;
   }
   const {normals, holoGeom} = estimateGeometry(positions, brightness, count, extent);
-  return {positions, normals, holoGeom, center: mid, sourceXYZ: raw.subarray(0, count * 3), brightness: brightness.subarray(0, count), count, extent, encoding};
+  const colors = rgbBytes ? rgbBytes.subarray(0, count * 3) : null;
+  return {positions, normals, holoGeom, colors, hasRGB: !!colors, center: mid, sourceXYZ: raw.subarray(0, count * 3), brightness: brightness.subarray(0, count), count, extent, encoding};
 }

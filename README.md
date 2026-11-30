@@ -109,7 +109,7 @@ adb -s SERIAL shell am start -a android.intent.action.VIEW -d http://localhost:8
 
 ## 点云约定
 
-支持 ASCII、binary 和 PCL 的 binary_compressed。需要 x、y、z 坐标，intensity 可选。默认将 PCD 的 Z 轴作为高度。按高度配色时，跨越零高度的地图将完整色带分配给原始 Z 从 0 米到可见顶部的区间，负高度点保留在色带低端。剖切仍按整张地图的高度范围计算。每个文件最多 200 万点、128 MiB，压缩数据解包后也需在 128 MiB 以内。读取时跳过非有限坐标，优先使用 POINTS，兼容样例中 WIDTH 和 HEIGHT 为零的情况。缺少强度值时使用固定亮度。读取失败时保留当前地图。
+支持 ASCII、binary 和 PCL 的 binary_compressed。需要 x、y、z 坐标，intensity 及打包 `rgb`/`rgba`（或独立 `r`/`g`/`b`）颜色字段可选。包含 RGB 的点云会自动启用真彩实景着色；预览页与悬浮工具栏支持在「三维网格」「全息点云 / 实景融合」与「原始点云」间切换，离线也可通过 `python3 scripts/pcd-to-mesh.py 输入.pcd -o 输出.glb` 预生成泊松重建网格。默认将 PCD 的 Z 轴作为高度。按高度配色时，跨越零高度的地图将完整色带分配给原始 Z 从 0 米到可见顶部的区间，负高度点保留在色带低端。剖切仍按整张地图的高度范围计算。每个文件最多 200 万点、128 MiB，压缩数据解包后也需在 128 MiB 以内。读取时跳过非有限坐标，优先使用 POINTS，兼容样例中 WIDTH 和 HEIGHT 为零的情况。缺少强度值时使用固定亮度。读取失败时保留当前地图。
 
 `npm test` 可验证样例、坐标换轴、字段顺序、压缩布局和截断文件处理。
 

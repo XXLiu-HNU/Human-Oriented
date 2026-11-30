@@ -75,3 +75,22 @@ test('任意本地 PCD 解析后可直接以全息点云渲染，不依赖预烘
   assert.equal(geometry.instanceCount, cloud.count);
   layer.clear();
 });
+
+test('带 RGB 的彩色 PCD 与预烘焙 hcloud 自动启用真彩实景模式并上传归一化颜色属性', () => {
+  const payload = Buffer.alloc(16);
+  payload.writeFloatLE(1, 0); payload.writeFloatLE(2, 4); payload.writeFloatLE(3, 8);
+  payload.writeUInt32LE((220 << 16) | (140 << 8) | 60, 12);
+  const hdr = Buffer.from('FIELDS x y z rgb\nSIZE 4 4 4 4\nTYPE F F F F\nPOINTS 1\nDATA binary\n');
+  const cloud = parsePCD(Buffer.concat([hdr, payload]));
+
+  const parent = new Group();
+  const layer = createHoloCloudLayer(parent);
+  assert.equal(layer.setFromCloud(cloud, 1), true);
+  assert.equal(layer.hasRGB, true);
+  assert.equal(layer.preset, 'real');
+  const {geometry} = parent.getObjectByProperty('isPoints', true);
+  const colorAttr = geometry.getAttribute('aColor');
+  assert.equal(colorAttr.normalized, true);
+  assert.deepEqual([...colorAttr.array], [220, 140, 60]);
+  layer.clear();
+});

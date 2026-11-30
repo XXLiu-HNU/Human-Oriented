@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {OrbitControls} from '/lib/OrbitControls.js';
 import {createBase} from './sandtable.mjs';
 import {createHoloCloudLayer, createEDLCompositor, parseHoloCloud, HOLO_PRESETS, HOLO_PRESET_ORDER} from './holo-cloud.mjs';
+import {createMeshLayer, parseGLBMesh, MESH_PRESETS, MESH_PRESET_ORDER} from './mesh-layer.mjs';
 import {createXRInput} from './xr-input.mjs';
 import {createSoundFX} from './audio.mjs';
 import {pickCloudPoint, worldToPCD} from './manipulation.mjs';
@@ -11,10 +12,11 @@ import {createReplayMap} from './replay-map.mjs';
 import {MAX_BYTES} from './pcd.mjs';
 
 const PALETTES = [
-  {name: 'RViz彩虹', gradient: 'linear-gradient(90deg,#4f46e5,#0ea5e9,#22c55e,#eab308,#ef4444)'},
-  {name: '反射强度', gradient: 'linear-gradient(90deg,#2e94f2,#96d6e0,#fff5b8)'},
-  {name: '建筑结构', gradient: 'linear-gradient(90deg,#1a617a,#6ef0e4,#e8fff7)'},
-  {name: '森林青', gradient: 'linear-gradient(90deg,#17afc2,#abffca)'}
+  {name: '真彩实景', gradient: 'linear-gradient(90deg,#ef4444,#eab308,#22c55e,#0ea5e9)', rgbOnly: true, id: 4},
+  {name: 'RViz彩虹', gradient: 'linear-gradient(90deg,#4f46e5,#0ea5e9,#22c55e,#eab308,#ef4444)', id: 0},
+  {name: '反射强度', gradient: 'linear-gradient(90deg,#2e94f2,#96d6e0,#fff5b8)', id: 1},
+  {name: '建筑结构', gradient: 'linear-gradient(90deg,#1a617a,#6ef0e4,#e8fff7)', id: 2},
+  {name: '森林青', gradient: 'linear-gradient(90deg,#17afc2,#abffca)', id: 3}
 ];
 const SLICE_MODES = [
   {label: '完整', max: 1.05},
@@ -27,16 +29,19 @@ const BASE_LABELS = ['全底座', '极简框', '纯点云'];
 const el = id => document.getElementById(id);
 const stage = el('stage');
 const sizeInput = el('size');
+const sceneBtn = el('scene-switch');
 const modeBtn = el('view-mode');
 const sliceBtn = el('slice');
 const paletteBtn = el('palette');
 const baseBtn = el('base-style');
 const spinBtn = el('spin');
+const heightKeyEl = document.querySelector('.height-key');
 const heightKeyBar = document.querySelector('.height-key b');
 
 let pointSize = 1;
-let viewMode = 'holo'; // 'holo' | 'cloud'
-let paletteIndex = 0;
+let viewMode = 'mesh'; // 'mesh' | 'holo' | 'cloud'
+let paletteIndex = 1;
+let cloudHasRGB = false;
 let sliceIndex = 0;
 let baseStyle = 0;
 let autoSpin = false;
@@ -78,11 +83,11 @@ controls.maxDistance = 3;
 const urlParams = new URLSearchParams(location.search);
 const initialHoloPreset = HOLO_PRESETS[urlParams.get('holo')] ? urlParams.get('holo') : 'cyber';
 const initialViewAngle = urlParams.get('view') || 'iso';
-const initialSceneParam = urlParams.get('scene') || 'outdoor'; // 'outdoor' | 'indoor' | 'field'
-const initialModeParam = urlParams.get('mode'); // 'holo' | 'cloud'
+const initialSceneParam = urlParams.get('scene') || 'park'; // 'park' | 'forest' | 'indoor' | 'field' | 'outdoor' | 'structure'
+const initialModeParam = urlParams.get('mode'); // 'mesh' | 'holo' | 'cloud'
 const initialScanParam = urlParams.get('scan');
 const edlEnabled = urlParams.get('edl') !== '0';
-if (initialModeParam && ['holo', 'cloud'].includes(initialModeParam)) viewMode = initialModeParam;
+if (initialModeParam && ['mesh', 'holo', 'cloud'].includes(initialModeParam)) viewMode = initialModeParam;
 if (urlParams.get('clean') === '1') {
   document.body.style.padding = '0';
   document.body.style.maxWidth = 'none';
@@ -98,6 +103,7 @@ if (urlParams.get('clean') === '1') {
 const table = new THREE.Group();
 scene.add(table);
 const holoCloudLayer = createHoloCloudLayer(table, initialHoloPreset);
+const meshLayer = createMeshLayer(table, 'real');
 const edlCompositor = createEDLCompositor(renderer);
 if (initialScanParam === '0') holoCloudLayer.setScanEnabled(false);
 const updateDrone = createDrone(table);
@@ -123,6 +129,7 @@ const pointMaterial = new THREE.ShaderMaterial({
   vertexShader: `
     attribute float brightness;
     attribute vec3 surfaceNormal;
+    attribute vec3 pointColor;
     uniform float pixelScale;
     uniform float heightRange;
     uniform float heightCenter;
@@ -131,12 +138,14 @@ const pointMaterial = new THREE.ShaderMaterial({
     varying float vElevation;
     varying vec3 vNormal;
     varying float vHasNormal;
+    varying vec3 vPointColor;
     void main() {
       vec4 eye = modelViewMatrix * vec4(position, 1.0);
       gl_Position = projectionMatrix * eye;
       // Generous crisp splat size so neighboring wall points merge into solid architectural surfaces in XR
       gl_PointSize = clamp(pixelScale * projectionMatrix[1][1] / max(0.01, -eye.z), 2.4, 18.0) * pointSize;
       vIntensity = brightness;
+      vPointColor = pointColor;
       vElevation = clamp((position.y - heightCenter) / heightRange + 0.5, 0.0, 1.0);
       float nLen = length(surfaceNormal);
       vHasNormal = step(0.1, nLen);
@@ -151,6 +160,7 @@ const pointMaterial = new THREE.ShaderMaterial({
     varying float vElevation;
     varying vec3 vNormal;
     varying float vHasNormal;
+    varying vec3 vPointColor;
 
     // Exact GCS RViz HSL rainbow: h = (1 - t) * 0.72 (indigo -> blue -> cyan -> green -> yellow -> coral-red)
     vec3 hslToRgb(float h, float s, float l) {
@@ -167,7 +177,9 @@ const pointMaterial = new THREE.ShaderMaterial({
     }
 
     vec3 samplePalette(float t, float mode, float vertical, float intensity) {
-      if (mode < 0.5) {
+      if (mode > 3.5) {
+        return vPointColor;
+      } else if (mode < 0.5) {
         return hslToRgb((1.0 - t) * 0.72, 0.90, 0.56);
       } else if (mode < 1.5) {
         return gcsIntensity(clamp(intensity, 0.0, 1.0));
@@ -199,11 +211,11 @@ const pointMaterial = new THREE.ShaderMaterial({
 
       // Subtle directional & edge shading so solid opaque walls show crisp 3D depth separation
       float keyLight = abs(dot(n, normalize(vec3(0.68, 0.58, 0.44))));
-      float shade = mix(0.95, 0.76 + 0.28 * keyLight, vHasNormal);
-      float matLight = 0.84 + 0.24 * sqrt(clamp(vIntensity, 0.0, 1.0));
+      float shade = mix(0.95, 0.78 + 0.26 * keyLight, vHasNormal);
+      float matLight = palette > 3.5 ? 1.02 : (0.84 + 0.24 * sqrt(clamp(vIntensity, 0.0, 1.0)));
 
       vec3 baseCol = samplePalette(e, palette, vertical, vIntensity);
-      vec3 col = baseCol * shade * matLight * (1.0 + 0.16 * xrMode);
+      vec3 col = baseCol * shade * matLight * (1.0 + (palette > 3.5 ? 0.06 : 0.16) * xrMode);
 
       if (sliceMax < 1.0) {
         float cutBand = smoothstep(0.035 * visibleTop, 0.0, sliceMax - vElevation);
@@ -242,22 +254,55 @@ function pick(ray) {
 }
 
 function activeViewMode() {
+  if (viewMode === 'mesh') {
+    if (meshLayer.hasModel) return 'mesh';
+    if (holoCloudLayer.hasModel) return 'holo';
+    return 'cloud';
+  }
   if (viewMode === 'holo' && !holoCloudLayer.hasModel) return 'cloud';
   return viewMode;
 }
 
+let lastPointCount = 0, lastFrameName = '';
+function refreshStatsLabel() {
+  if (!lastPointCount) return;
+  const colorBadge = cloudHasRGB ? ' · RGB 真彩' : '';
+  const meshBadge = activeViewMode() === 'mesh' && meshLayer.triangleCount > 0
+    ? ' · ' + Math.round(meshLayer.triangleCount).toLocaleString('en-US') + ' 三角面'
+    : '';
+  const label = lastPointCount.toLocaleString('en-US') + ' 个有效点' + meshBadge + ' · ' + lastFrameName + colorBadge + ' · Z 轴朝上';
+  if (el('stats').textContent !== label) el('stats').textContent = label;
+}
+
 function syncUIState() {
   const mode = activeViewMode();
+  if (!cloudHasRGB && PALETTES[paletteIndex]?.rgbOnly) paletteIndex = 1;
+  const activePalette = PALETTES[paletteIndex] || PALETTES[1];
+  const isPhotoreal = (mode === 'mesh' && meshLayer.preset === 'real') ||
+    (mode === 'holo' && holoCloudLayer.preset === 'real') ||
+    (mode === 'cloud' && activePalette.rgbOnly);
   sizeInput.value = String(Math.round(pointSize * 100));
-  pointMaterial.uniforms.palette.value = paletteIndex;
+  pointMaterial.uniforms.palette.value = activePalette.id;
   pointMaterial.uniforms.sliceMax.value = SLICE_MODES[sliceIndex].max;
   holoCloudLayer.setSliceMax(SLICE_MODES[sliceIndex].max);
   holoCloudLayer.setPointScale(pointSize);
   holoCloudLayer.setVisible(mode === 'holo');
+  meshLayer.setSliceMax(SLICE_MODES[sliceIndex].max);
+  meshLayer.setVisible(mode === 'mesh');
+  edlCompositor.setPhotorealistic(mode === 'holo' && holoCloudLayer.preset === 'real');
   if (points) points.visible = mode === 'cloud';
-  if (heightKeyBar) heightKeyBar.style.background = PALETTES[paletteIndex].gradient;
-  const modeLabels = {holo: '全息点云', cloud: '原始点云'};
-  const dockModeLabels = {holo: '全息点', cloud: '点云'};
+  if (heightKeyBar) heightKeyBar.style.background = activePalette.gradient;
+  if (heightKeyEl && urlParams.get('clean') !== '1') heightKeyEl.style.opacity = isPhotoreal ? '0' : '1';
+  const modeLabels = {
+    mesh: '三维网格',
+    holo: isPhotoreal ? '实景融合' : '全息点云',
+    cloud: '原始点云'
+  };
+  const dockModeLabels = {
+    mesh: '三维面',
+    holo: isPhotoreal ? '实景' : '全息点',
+    cloud: '点云'
+  };
   if (modeBtn) {
     modeBtn.textContent = '模式：' + modeLabels[mode];
     modeBtn.classList.toggle('active', mode !== 'cloud');
@@ -266,10 +311,13 @@ function syncUIState() {
     sliceBtn.textContent = '剖切：' + SLICE_MODES[sliceIndex].label;
     sliceBtn.classList.toggle('active', sliceIndex > 0);
   }
+  const styleName = mode === 'mesh'
+    ? meshLayer.presetName
+    : mode === 'holo'
+      ? holoCloudLayer.presetName
+      : activePalette.name;
   if (paletteBtn) {
-    paletteBtn.textContent = mode === 'holo'
-      ? '风格：' + holoCloudLayer.presetName
-      : '配色：' + PALETTES[paletteIndex].name;
+    paletteBtn.textContent = (mode === 'cloud' ? '配色：' : '风格：') + styleName;
   }
   if (spinBtn) {
     spinBtn.textContent = autoSpin ? '停止自转' : '自动旋转';
@@ -287,13 +335,14 @@ function syncUIState() {
     pickEl.classList.toggle('active', picking);
   }
   renderer.domElement.style.cursor = picking ? 'crosshair' : '';
+  refreshStatsLabel();
   input.setUIState({
     probing,
     modeLabel: dockModeLabels[mode],
     modeActive: mode !== 'cloud',
     sliceLabel: SLICE_MODES[sliceIndex].label,
     sliceActive: sliceIndex > 0,
-    paletteName: mode === 'holo' ? holoCloudLayer.presetName : PALETTES[paletteIndex].name,
+    paletteName: styleName,
     spin: autoSpin,
     baseLabel: BASE_LABELS[baseStyle],
     pointPct: Math.round(pointSize * 100)
@@ -327,17 +376,33 @@ function handleAction(id) {
     pointSize = Math.min(1.8, Math.round((pointSize + 0.15) * 100) / 100);
     syncUIState();
   } else if (id === 'mode') {
-    viewMode = activeViewMode() === 'holo' ? 'cloud' : 'holo';
+    const cur = activeViewMode();
+    if (cur === 'mesh') {
+      viewMode = holoCloudLayer.hasModel ? 'holo' : 'cloud';
+      ensurePrebakedHolo?.();
+    } else if (cur === 'holo') {
+      viewMode = 'cloud';
+    } else {
+      viewMode = meshLayer.hasModel ? 'mesh' : (holoCloudLayer.hasModel ? 'holo' : 'cloud');
+    }
     syncUIState();
   } else if (id === 'slice') {
     sliceIndex = (sliceIndex + 1) % SLICE_MODES.length;
     syncUIState();
   } else if (id === 'palette') {
-    if (activeViewMode() === 'holo') {
-      const nextIdx = (HOLO_PRESET_ORDER.indexOf(holoCloudLayer.preset) + 1) % HOLO_PRESET_ORDER.length;
-      holoCloudLayer.setPreset(HOLO_PRESET_ORDER[nextIdx]);
+    const cur = activeViewMode();
+    if (cur === 'mesh') {
+      const available = meshLayer.hasRGB ? MESH_PRESET_ORDER : MESH_PRESET_ORDER.filter(k => k !== 'real');
+      const nextIdx = (available.indexOf(meshLayer.preset) + 1) % available.length;
+      meshLayer.setPreset(available[nextIdx]);
+    } else if (cur === 'holo') {
+      const available = holoCloudLayer.hasRGB ? HOLO_PRESET_ORDER : HOLO_PRESET_ORDER.filter(k => k !== 'real');
+      const nextIdx = (available.indexOf(holoCloudLayer.preset) + 1) % available.length;
+      holoCloudLayer.setPreset(available[nextIdx]);
     } else {
-      paletteIndex = (paletteIndex + 1) % PALETTES.length;
+      do {
+        paletteIndex = (paletteIndex + 1) % PALETTES.length;
+      } while (!cloudHasRGB && PALETTES[paletteIndex].rgbOnly);
     }
     syncUIState();
   } else if (id === 'spin') {
@@ -409,12 +474,21 @@ function display(cloud, name, live = false) {
     geometry.setAttribute('position', new THREE.BufferAttribute(cloud.positions, 3));
     geometry.setAttribute('brightness', new THREE.BufferAttribute(cloud.brightness, 1));
     if (cloud.normals) geometry.setAttribute('surfaceNormal', new THREE.BufferAttribute(cloud.normals, 3));
+    if (cloud.colors) {
+      geometry.setAttribute('pointColor', new THREE.Uint8BufferAttribute(cloud.colors, 3, true));
+    }
     if (continuing) geometry.translate(shift.x, shift.y, shift.z);
-    if (!live) holoCloudLayer.setFromCloud(cloud, scale);
+    if (!live) {
+      holoCloudLayer.setFromCloud(cloud, scale);
+      meshLayer.setFromCloud(cloud, scale);
+    }
     geometry.scale(scale, scale, scale);
   } else if (!continuing) {
     holoCloudLayer.clear();
+    meshLayer.clear();
   }
+  cloudHasRGB = !!cloud.colors;
+  if (cloudHasRGB && !continuing) paletteIndex = 0; // Default cloud mode palette to True-Color RGB too
   shift.multiplyScalar(scale);
   if (points) {
     table.remove(points);
@@ -462,7 +536,7 @@ function display(cloud, name, live = false) {
       table.add(surface.base);
       if (!renderer.xr.isPresenting) {
         controls.target.set(acx, acy, acz);
-        const radius = Math.max(aw, ad, 0.22);
+        const radius = Math.max(aw, ad, ah * 0.92, 0.22);
         if (initialViewAngle === 'top') {
           camera.position.set(acx, acy + radius * 1.48, acz + 0.02);
         } else if (initialViewAngle === 'low') {
@@ -477,25 +551,66 @@ function display(cloud, name, live = false) {
       }
     };
 
+    const meshUrlMap = {
+      'park-rgb.pcd': '/maps/park-rgb.glb',
+      'forest-rgb.pcd': '/maps/forest-rgb.glb',
+      'indoor-rgb.pcd': '/maps/indoor-rgb.glb',
+      'field-20261127.pcd': '/maps/field-20261127.glb',
+      'outdoor.pcd': '/maps/outdoor.glb',
+      'replay-bag.pcd': '/maps/replay-bag.glb'
+    };
     const holoUrlMap = {
+      'park-rgb.pcd': '/maps/park-rgb.hcloud',
+      'forest-rgb.pcd': '/maps/forest-rgb.hcloud',
+      'indoor-rgb.pcd': '/maps/indoor-rgb.hcloud',
       'outdoor.pcd': '/maps/outdoor.hcloud',
       'replay-bag.pcd': '/maps/replay-bag.hcloud'
     };
-    const holoUrl = holoUrlMap[name] || null;
-    if (holoUrl && !live) {
-      fetch(holoUrl)
+
+    const meshUrl = meshUrlMap[name] || null;
+    meshController?.abort();
+    meshController = null;
+    if (meshUrl && !live) {
+      const mc = new AbortController();
+      meshController = mc;
+      const expectedGen = generation;
+      fetch(meshUrl, {signal: mc.signal})
         .then(r => r.ok ? r.arrayBuffer() : null)
         .then(buf => {
-          if (!buf || el('name').textContent !== name) return;
-          const parsed = parseHoloCloud(buf);
-          if (holoCloudLayer.setModel(parsed, center, scale)) {
-            fitViewToBounds(parsed.meta?.boundsMin, parsed.meta?.boundsMax);
-            if (!initialModeParam) viewMode = 'holo';
+          if (!buf || mc.signal.aborted || generation !== expectedGen) return;
+          const parsedMesh = parseGLBMesh(buf);
+          if (meshLayer.setFromGLB(parsedMesh, center, scale)) {
+            fitViewToBounds(parsedMesh.meta?.boundsMin, parsedMesh.meta?.boundsMax);
+            if (!initialModeParam) viewMode = 'mesh';
             syncUIState();
           }
         })
         .catch(() => {});
     }
+
+    const holoUrl = holoUrlMap[name] || null;
+    holoController?.abort();
+    holoController = null;
+    let holoFetched = false;
+    ensurePrebakedHolo = () => {
+      if (holoFetched || !holoUrl || live) return;
+      holoFetched = true;
+      const hc = new AbortController();
+      holoController = hc;
+      const expectedGen = generation;
+      fetch(holoUrl, {signal: hc.signal})
+        .then(r => r.ok ? r.arrayBuffer() : null)
+        .then(buf => {
+          if (!buf || hc.signal.aborted || generation !== expectedGen) return;
+          const parsed = parseHoloCloud(buf);
+          if (holoCloudLayer.setModel(parsed, center, scale)) {
+            fitViewToBounds(parsed.meta?.boundsMin, parsed.meta?.boundsMax);
+            syncUIState();
+          }
+        })
+        .catch(() => {});
+    };
+    if (viewMode === 'holo' || !meshUrl) ensurePrebakedHolo();
 
     surface = live ? createBase(.6, .6, 0, name) : createBase(width, depth, height, name);
     table.add(surface.base);
@@ -525,8 +640,9 @@ function showDrone(pose, missingText = '') {
 }
 
 function showPointCount(count, frame) {
-  const label = count.toLocaleString('en-US') + ' 个有效点 · ' + frame + ' · Z 轴朝上';
-  if (el('stats').textContent !== label) el('stats').textContent = label;
+  lastPointCount = count;
+  lastFrameName = frame;
+  refreshStatsLabel();
 }
 
 function updateEnter() {
@@ -535,16 +651,21 @@ function updateEnter() {
   el('learn').disabled = disabled;
 }
 
-let generation = 0, worker;
+let generation = 0, worker, loadController = null, holoController = null, meshController = null, ensurePrebakedHolo = null;
 async function load(name, getBytes) {
   const id = ++generation;
+  loadController?.abort();
+  holoController?.abort();
+  meshController?.abort();
+  const controller = new AbortController();
+  loadController = controller;
   worker?.terminate();
   loading = true;
   updateEnter();
   message('正在读取 ' + name + '…');
   try {
-    const data = await getBytes();
-    if (id !== generation) return;
+    const data = await getBytes(controller.signal);
+    if (id !== generation || controller.signal.aborted) return;
     worker = new Worker('/worker.mjs', {type: 'module'});
     const finish = error => {
       if (generation !== id) return;
@@ -566,7 +687,7 @@ async function load(name, getBytes) {
     worker.onerror = event => finish(event.message || '点云解析失败');
     worker.postMessage(data, [data]);
   } catch (error) {
-    if (generation === id) {
+    if (generation === id && !controller.signal.aborted && error.name !== 'AbortError') {
       loading = false;
       message(error.message);
       updateEnter();
@@ -602,6 +723,9 @@ function endLive() {
 function startSource(recording) {
   endLive();
   ++generation;
+  loadController?.abort();
+  holoController?.abort();
+  meshController?.abort();
   worker?.terminate();
   loading = false;
   playingRecording = recording;
@@ -670,6 +794,7 @@ el('file').onchange = event => {
   event.target.value = '';
   if (!file) return;
   endLive();
+  syncSceneBtn('本地文件');
   load(file.name, () => {
     if (file.size > MAX_BYTES) throw Error('单个文件上限为 128 MiB');
     return file.arrayBuffer();
@@ -677,23 +802,55 @@ el('file').onchange = event => {
 };
 
 const SCENE_FILES = {
-  outdoor: {name: 'outdoor.pcd', url: '/maps/outdoor.pcd'},
-  indoor: {name: 'replay-bag.pcd', url: '/maps/replay-bag.pcd'},
-  field: {name: 'field-20261127.pcd', url: '/maps/field-20261127.pcd'}
+  park: {name: 'park-rgb.pcd', label: '园林街区·真彩', url: '/maps/park-rgb.pcd'},
+  forest: {name: 'forest-rgb.pcd', label: '密林探索·真彩', url: '/maps/forest-rgb.pcd'},
+  indoor: {name: 'indoor-rgb.pcd', label: '室内全层·真彩', url: '/maps/indoor-rgb.pcd'},
+  field: {name: 'field-20261127.pcd', label: '野外林地', url: '/maps/field-20261127.pcd'},
+  outdoor: {name: 'outdoor.pcd', label: '室外园区', url: '/maps/outdoor.pcd'},
+  structure: {name: 'replay-bag.pcd', label: '室内结构', url: '/maps/replay-bag.pcd'}
 };
+let currentSceneKey = SCENE_FILES[initialSceneParam] ? initialSceneParam : 'park';
 
-function loadSample() {
-  const chosen = SCENE_FILES[initialSceneParam] || SCENE_FILES.indoor;
-  load(chosen.name, async () => {
-    const res = await fetch(chosen.url);
+function syncSceneBtn(customLabel = null) {
+  if (!sceneBtn) return;
+  if (sceneBtn.tagName === 'SELECT') {
+    const customOpt = sceneBtn.querySelector('option[value="custom"]');
+    if (customLabel) {
+      if (customOpt) {
+        customOpt.hidden = false;
+        customOpt.textContent = '场景：' + customLabel;
+      }
+      sceneBtn.value = 'custom';
+    } else {
+      if (customOpt) customOpt.hidden = true;
+      sceneBtn.value = currentSceneKey;
+    }
+  } else {
+    sceneBtn.textContent = '场景：' + (customLabel || SCENE_FILES[currentSceneKey]?.label || '自定义');
+  }
+}
+
+function loadSample(sceneKey = currentSceneKey) {
+  currentSceneKey = SCENE_FILES[sceneKey] ? sceneKey : 'park';
+  const chosen = SCENE_FILES[currentSceneKey];
+  syncSceneBtn();
+  load(chosen.name, async signal => {
+    const res = await fetch(chosen.url, {signal});
     if (res.ok) return res.arrayBuffer();
-    const fallback = await fetch('/maps/field-20261127.pcd');
+    const fallback = await fetch('/maps/field-20261127.pcd', {signal});
     if (!fallback.ok) throw Error('样例读取失败，可以使用「打开 PCD」选择文件');
     return fallback.arrayBuffer();
   });
 }
+if (sceneBtn) {
+  sceneBtn.onchange = () => {
+    if (!SCENE_FILES[sceneBtn.value]) return;
+    endLive();
+    loadSample(sceneBtn.value);
+  };
+}
 if (new URLSearchParams(location.search).get('replay') === '1') startSource(true);
-else loadSample();
+else loadSample(currentSceneKey);
 
 const direction = new THREE.Vector3();
 function computeFrontTarget(pose) {
@@ -747,6 +904,7 @@ renderer.setAnimationLoop((time, frame) => {
   prevLoopTime = time;
   if (surface) surface.update(time * 0.001, table.scale.x);
   holoCloudLayer.update(!!frame, dt, renderer.domElement.height);
+  meshLayer.update(!!frame, dt);
   if (lastDronePose) updateDrone(lastDronePose, cloudCenter, displayScale, surface?.base?.position.y ?? -0.1, time);
 
   if (frame) {

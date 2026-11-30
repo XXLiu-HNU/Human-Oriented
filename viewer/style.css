@@ -169,7 +169,8 @@ canvas {
 .tools {
   right: 16px;
   top: 14px;
-  gap: 7px;
+  max-width: calc(100% - 248px);
+  gap: 6px;
   flex-wrap: wrap;
   justify-content: flex-end;
   padding: 5px;
@@ -238,16 +239,32 @@ button:focus-visible, .open:focus-within, #download-map:focus-visible {
   outline-offset: 2px;
 }
 
-.tools button {
+.tools button,
+.tools select {
   background: transparent;
-  border-color: transparent;
+  border: 1px solid transparent;
   border-radius: 8px;
   padding: 6px 11px;
+  font: inherit;
   font-size: 12.5px;
   color: #cbeae5;
+  cursor: pointer;
 }
 
-.tools button:hover {
+.tools select {
+  border-color: rgba(102, 249, 224, 0.34);
+  background: rgba(18, 66, 70, 0.56);
+  color: #dcfff7;
+  font-weight: 500;
+}
+
+.tools select option {
+  background: #0a2429;
+  color: #e6faf6;
+}
+
+.tools button:hover,
+.tools select:hover {
   background: rgba(46, 148, 140, 0.22);
   border-color: rgba(102, 249, 224, 0.30);
   box-shadow: none;

@@ -16,7 +16,16 @@
     <section id="stage" aria-label="三维点云预览">
       <div class="scene-label"><i></i> 第一视角 · 悬浮三维沙盘</div>
       <div class="tools">
-        <button id="view-mode" class="active" title="切换 全息点云 / 原始点云">模式：全息点云</button>
+        <select id="scene-switch" aria-label="选择内置点云场景" title="切换内置真彩探索与全息样例场景">
+          <option value="park">场景：园林街区·真彩</option>
+          <option value="forest">场景：密林探索·真彩</option>
+          <option value="indoor">场景：室内全层·真彩</option>
+          <option value="field">场景：野外林地</option>
+          <option value="outdoor">场景：室外园区</option>
+          <option value="structure">场景：室内结构</option>
+          <option value="custom" hidden>场景：本地文件</option>
+        </select>
+        <button id="view-mode" class="active" title="切换 三维网格 / 全息点云 / 原始点云">模式：三维网格</button>
         <button id="slice" title="高度剖切 / 掀顶">剖切：完整</button>
         <button id="palette" title="切换全息风格或点云配色">风格：星际全息青</button>
         <button id="base-style" title="切换全息底座样式">底座：全底座</button>
@@ -35,7 +44,7 @@
       </div>
       <div class="actions">
         <label class="density"><span>点大小</span><input id="size" type="range" min="65" max="180" value="100" aria-label="点大小"></label>
-        <label class="open">打开 PCD<input id="file" type="file" accept=".pcd,application/octet-stream"></label>
+        <label class="open">打开 PCD<input id="file" type="file" accept=".pcd"></label>
         <button id="live" aria-pressed="false">实时点云</button>
         <a id="download-map" href="/replay/map.pcd" download="accumulated-map.pcd" hidden>下载累计 PCD</a>
         <button id="stop-replay" hidden>停止回放</button>

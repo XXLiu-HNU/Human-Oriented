@@ -29,9 +29,8 @@ from scipy.spatial import cKDTree
 
 
 def read_pcd_with_intensity(pcd_path: Path):
-    """Fast reader preserving x, y, z and intensity (if present) from binary/ASCII PCD."""
+    """Fast reader preserving x, y, z, optional intensity, and optional packed rgb/rgba from binary/ASCII PCD."""
     raw_bytes = pcd_path.read_bytes()
-    # Find end of header
     marker = b'\nDATA '
     idx = raw_bytes.find(marker)
     if idx < 0:
@@ -47,36 +46,54 @@ def read_pcd_with_intensity(pcd_path: Path):
             continue
         meta[parts[0].upper()] = parts[1:]
 
-    fields = meta.get('FIELDS', [])
+    fields = [f.lower() for f in meta.get('FIELDS', meta.get('FIELD', []))]
     sizes = [int(x) for x in meta.get('SIZE', [])]
-    types = meta.get('TYPE', [])
+    types = [t.upper() for t in meta.get('TYPE', [])]
     counts = [int(x) for x in meta.get('COUNT', ['1'] * len(fields))]
     data_type = meta.get('DATA', [''])[0].lower()
 
-    if data_type == 'binary' and all(s == 4 and t == 'F' and c == 1 for s, t, c in zip(sizes, types, counts)):
+    if data_type == 'binary' and all(s == 4 and c == 1 for s, c in zip(sizes, counts)):
         stride = len(fields)
-        arr = np.frombuffer(body, dtype=np.float32).reshape(-1, stride)
+        f32 = np.frombuffer(body, dtype='<f4').reshape(-1, stride)
+        u32 = np.frombuffer(body, dtype='<u4').reshape(-1, stride)
         ix, iy, iz = fields.index('x'), fields.index('y'), fields.index('z')
-        pts = arr[:, [ix, iy, iz]].astype(np.float64)
+        pts = f32[:, [ix, iy, iz]].astype(np.float64)
+        finite = np.isfinite(pts).all(axis=1)
+        pts = pts[finite]
+
+        rgb = None
+        rgb_field = 'rgb' if 'rgb' in fields else ('rgba' if 'rgba' in fields else None)
+        if rgb_field is not None:
+            packed_c = u32[finite, fields.index(rgb_field)]
+            r = ((packed_c >> 16) & 0xFF).astype(np.float32) / 255.0
+            g = ((packed_c >> 8) & 0xFF).astype(np.float32) / 255.0
+            b = (packed_c & 0xFF).astype(np.float32) / 255.0
+            rgb = np.stack([r, g, b], axis=1)
+
         if 'intensity' in fields:
-            inten = arr[:, fields.index('intensity')].astype(np.float32)
+            inten = np.nan_to_num(f32[finite, fields.index('intensity')].astype(np.float32), nan=0.5)
+        elif rgb is not None:
+            inten = (0.2126 * rgb[:, 0] + 0.7152 * rgb[:, 1] + 0.0722 * rgb[:, 2]).astype(np.float32)
         else:
             inten = np.full(len(pts), 0.5, dtype=np.float32)
-        finite = np.isfinite(pts).all(axis=1)
-        return pts[finite], np.nan_to_num(inten[finite], nan=0.0)
+        return pts, inten, rgb
 
     # Fallback via Open3D for any other PCD layout
     pcd = o3d.io.read_point_cloud(str(pcd_path))
     pts = np.asarray(pcd.points, dtype=np.float64)
     finite = np.isfinite(pts).all(axis=1)
     pts = pts[finite]
-    inten = np.full(len(pts), 0.5, dtype=np.float32)
-    return pts, inten
+    rgb = np.asarray(pcd.colors, dtype=np.float32)[finite] if pcd.has_colors() else None
+    if rgb is not None:
+        inten = (0.2126 * rgb[:, 0] + 0.7152 * rgb[:, 1] + 0.0722 * rgb[:, 2]).astype(np.float32)
+    else:
+        inten = np.full(len(pts), 0.5, dtype=np.float32)
+    return pts, inten, rgb
 
 
 def build_holo_cloud(pcd_path: Path, out_path: Path, target_points: int = 260000):
     t0 = time.perf_counter()
-    pts, inten = read_pcd_with_intensity(pcd_path)
+    pts, inten, rgb = read_pcd_with_intensity(pcd_path)
     raw_count = len(pts)
 
     # Robust bounds (p0.5..p99.5) to compute scale-adaptive voxel resolution
@@ -84,28 +101,32 @@ def build_holo_cloud(pcd_path: Path, out_path: Path, target_points: int = 260000
     p_hi = np.percentile(pts, 99.5, axis=0)
     span = float(np.max(p_hi - p_lo))
 
-    # Voxel-grid average (preserving intensity accurately) so density is uniform and PICO-friendly
-    voxel = max(0.08, span / 950.0)
+    # Voxel-grid average (preserving intensity & RGB accurately) so density is uniform and PICO-friendly
+    voxel = max(0.005, span / 950.0)
     if raw_count > target_points:
-        # Iteratively pick voxel size to land near target_points
         for _ in range(5):
             keys = np.floor((pts - p_lo) / voxel).astype(np.int64)
-            # Hash 3D integer keys
             h = (keys[:, 0] * 73856093) ^ (keys[:, 1] * 19349663) ^ (keys[:, 2] * 83492791)
             _, first_idx, inv = np.unique(h, return_index=True, return_inverse=True)
             n_vox = len(first_idx)
             if abs(n_vox - target_points) / target_points < 0.18 or n_vox <= target_points:
                 break
             voxel *= (n_vox / target_points) ** 0.42
-        # Average positions & intensities per voxel
         counts = np.bincount(inv).astype(np.float64)
         ds_pts = np.empty((len(counts), 3), dtype=np.float64)
         for c in range(3):
             ds_pts[:, c] = np.bincount(inv, weights=pts[:, c]) / counts
         ds_int = (np.bincount(inv, weights=inten.astype(np.float64)) / counts).astype(np.float32)
+        if rgb is not None:
+            ds_rgb = np.empty((len(counts), 3), dtype=np.float32)
+            for c in range(3):
+                ds_rgb[:, c] = np.clip(np.bincount(inv, weights=rgb[:, c].astype(np.float64)) / counts, 0.0, 1.0)
+        else:
+            ds_rgb = None
     else:
         ds_pts = pts
         ds_int = inten
+        ds_rgb = rgb
 
     n = len(ds_pts)
     # Normalize intensity using robust p2..p98 percentile + subtle sqrt lift for dark asphalt detail
@@ -133,6 +154,8 @@ def build_holo_cloud(pcd_path: Path, out_path: Path, target_points: int = 260000
     if inlier_mask.sum() > 1000 and inlier_mask.sum() < n:
         ds_pts = ds_pts[inlier_mask]
         norm_int = norm_int[inlier_mask]
+        if ds_rgb is not None:
+            ds_rgb = ds_rgb[inlier_mask]
         n = len(ds_pts)
         tree = cKDTree(ds_pts)
         dists, idxs = tree.query(ds_pts, k=min(14, n), workers=-1)
@@ -172,29 +195,34 @@ def build_holo_cloud(pcd_path: Path, out_path: Path, target_points: int = 260000
         occl = np.clip(up_cos, 0.0, 1.0).mean(axis=1)
         ao_local[s:e] = np.clip(1.0 - occl * 1.15, 0.22, 1.0).astype(np.float32)
 
-    # Macro sky-visibility AO via 2D XY height-map column maximum (gives dramatic canopy & building-foot shadows!)
-    cell = max(0.8, span / 240.0)
+    #Macro sky-visibility AO cell adaptive to scene scale
+    cell = max(0.06, span / 240.0)
     gx = np.floor((ds_pts[:, 0] - p_lo[0]) / cell).astype(np.int32)
     gy = np.floor((ds_pts[:, 1] - p_lo[1]) / cell).astype(np.int32)
+    gx = np.maximum(0, gx)
+    gy = np.maximum(0, gy)
     nx_g = int(gx.max()) + 1
     ny_g = int(gy.max()) + 1
     g_idx = gx * ny_g + gy
     col_max_z = np.full(nx_g * ny_g, -1e9, dtype=np.float64)
     np.maximum.at(col_max_z, g_idx, ds_pts[:, 2])
     above_delta = np.maximum(0.0, col_max_z[g_idx] - ds_pts[:, 2])
-    ao_macro = np.exp(-above_delta / max(2.5, (p_hi[2] - p_lo[2]) * 0.28)).astype(np.float32)
+    ao_macro = np.exp(-above_delta / max(0.35, (p_hi[2] - p_lo[2]) * 0.28)).astype(np.float32)
     ao_macro = np.clip(0.42 + 0.58 * ao_macro, 0.35, 1.0)
 
     ao = np.clip(0.55 * ao_local + 0.45 * ao_macro, 0.24, 1.0).astype(np.float32)
 
-    # Pack interleaved float32 array: [x, y, z, nx, ny, nz, ao, intensity, scatter, radius]
-    packed = np.empty((n, 10), dtype=np.float32)
+    has_rgb = ds_rgb is not None
+    stride_floats = 13 if has_rgb else 10
+    packed = np.empty((n, stride_floats), dtype=np.float32)
     packed[:, 0:3] = ds_pts.astype(np.float32)
     packed[:, 3:6] = normals
     packed[:, 6] = ao
     packed[:, 7] = norm_int
     packed[:, 8] = scatter
     packed[:, 9] = radius
+    if has_rgb:
+        packed[:, 10:13] = ds_rgb
 
     raw_min = ds_pts.min(axis=0)
     raw_max = ds_pts.max(axis=0)
@@ -208,7 +236,8 @@ def build_holo_cloud(pcd_path: Path, out_path: Path, target_points: int = 260000
         'source': pcd_path.name,
         'rawPoints': int(raw_count),
         'count': int(n),
-        'strideFloats': 10,
+        'strideFloats': stride_floats,
+        'hasRGB': has_rgb,
         'voxelSize': round(float(voxel), 4),
         'medianSpacing': round(rad_med, 4),
         'center': [round(float(x), 4) for x in center],

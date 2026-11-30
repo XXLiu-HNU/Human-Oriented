@@ -38,3 +38,34 @@ test('明确拒绝残缺记录', () => {
   assert.throws(() => parsePCD(file(base + '\nDATA ascii', '1 2 3\n')), /点数/);
   assert.throws(() => parsePCD(file(base + '\nDATA binary_compressed', Buffer.alloc(8))), /长度/);
 });
+
+test('支持 FAST-LIVO2 / PCL 打包 rgb、rgba（含 0xFF Alpha 防 NaN 损坏）及分通道颜色', () => {
+  // Binary TYPE F with 0xFF alpha (IEEE-754 NaN bit pattern): must preserve exact R, G, B bytes
+  const binPayload = Buffer.alloc(32);
+  binPayload.writeFloatLE(1, 0); binPayload.writeFloatLE(2, 4); binPayload.writeFloatLE(3, 8);
+  binPayload.writeUInt32LE(0xffcc6633, 12); // A=255, R=0xcc(204), G=0x66(102), B=0x33(51)
+  binPayload.writeFloatLE(4, 16); binPayload.writeFloatLE(5, 20); binPayload.writeFloatLE(6, 24);
+  binPayload.writeUInt32LE(0x001188ff, 28); // A=0, R=0x11(17), G=0x88(136), B=0xff(255)
+  const binCloud = parsePCD(file('FIELDS x y z rgba\nSIZE 4 4 4 4\nTYPE F F F F\nPOINTS 2\nDATA binary', binPayload));
+  assert.equal(binCloud.hasRGB, true);
+  assert.deepEqual([...binCloud.colors], [204, 102, 51, 17, 136, 255]);
+
+  // ASCII TYPE F packed float RGB
+  const f32 = new Float32Array(1);
+  const u32 = new Uint32Array(f32.buffer);
+  u32[0] = (40 << 16) | (180 << 8) | 95;
+  const asciiCloud = parsePCD(file(
+    'FIELDS x y z rgb\nSIZE 4 4 4 4\nTYPE F F F F\nPOINTS 1\nDATA ascii',
+    `1.5 -2.5 0.5 ${f32[0]}\n`
+  ));
+  assert.equal(asciiCloud.hasRGB, true);
+  assert.deepEqual([...asciiCloud.colors], [40, 180, 95]);
+
+  // Split U1 r g b channels
+  const splitCloud = parsePCD(file(
+    'FIELDS x y z r g b\nSIZE 4 4 4 1 1 1\nTYPE F F F U U U\nPOINTS 1\nDATA ascii',
+    '0 0 1 250 120 30\n'
+  ));
+  assert.equal(splitCloud.hasRGB, true);
+  assert.deepEqual([...splitCloud.colors], [250, 120, 30]);
+});

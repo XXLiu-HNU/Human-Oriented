@@ -1,11 +1,12 @@
 import * as T from 'three';
 
 export const HOLO_PRESETS = {
+  real: {name: '真彩实景', id: 3},
   cyber: {name: '星际全息青', id: 0},
   tactical: {name: '战术金蓝HUD', id: 1},
   lidar: {name: '暗夜激光雷达', id: 2}
 };
-export const HOLO_PRESET_ORDER = ['cyber', 'tactical', 'lidar'];
+export const HOLO_PRESET_ORDER = ['real', 'cyber', 'tactical', 'lidar'];
 const XR_POINT_LIMIT = 120_000;
 
 /**
@@ -44,6 +45,7 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
 
   let pointsObj = null;
   let meta = null;
+  let hasRGB = false;
   let visible = false;
   let presetKey = HOLO_PRESETS[initialPreset] ? initialPreset : 'cyber';
   let sliceNorm = 1.05;
@@ -86,12 +88,22 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
       pointsObj = null;
     }
     meta = null;
+    hasRGB = false;
     root.visible = false;
   }
 
-  function mountBuffers(positions, normals, attrs, count, yMin, yMax, sceneSpan, scale, nextMeta) {
+  function mountBuffers(positions, normals, attrs, colors, count, yMin, yMax, sceneSpan, scale, nextMeta) {
     meta = nextMeta;
+    hasRGB = !!colors;
     scaleFactor = scale;
+    if (hasRGB && initialPreset === 'cyber' && presetKey === 'cyber') {
+      // Auto-select photorealistic true-color mode when opening an RGB point cloud,
+      // while switching back to cyber hologram when opening an uncolored LiDAR scan.
+    }
+    if (!hasRGB && presetKey === 'real') {
+      presetKey = 'cyber';
+      uniforms.uPreset.value = HOLO_PRESETS.cyber.id;
+    }
 
     // PICO can drop the cloud in one eye when drawing a large GL_POINTS array.
     // Instance a single point so both eyes use the same samples and splat shader.
@@ -101,6 +113,11 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
     geo.setAttribute('aCenter', centers);
     geo.setAttribute('aNormal', new T.InstancedBufferAttribute(normals, 3));
     geo.setAttribute('aGeom', new T.InstancedBufferAttribute(attrs, 4));
+    if (colors) {
+      geo.setAttribute('aColor', new T.InstancedBufferAttribute(colors, 3, true));
+    } else {
+      geo.setAttribute('aColor', new T.Float32BufferAttribute([1, 1, 1], 3));
+    }
     geo.instanceCount = count;
     geo.boundingBox = new T.Box3().setFromBufferAttribute(centers);
     geo.boundingSphere = geo.boundingBox.getBoundingSphere(new T.Sphere());
@@ -122,7 +139,9 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
           in vec3 aCenter;
           in vec3 aNormal;
           in vec4 aGeom; // x: ao, y: intensity, z: scatter, w: local spacing radius (m)
+          in vec3 aColor;
 
+          uniform float uPreset;
           uniform float uPointScale;
           uniform float uViewportHeight;
           uniform float uXrMode;
@@ -136,12 +155,14 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
           out vec3 vWorldNormal;
           out vec3 vLocalNormal;
           out vec4 vGeom;
+          out vec3 vColor;
           out float vSplatRadiusEye;
           out vec2 vProjDepth;
           out float vEdgeFade;
 
           void main() {
             vLocalPos = aCenter + position;
+            vColor = aColor;
             vEdgeFade = 1.0;
             if (uHasClip > 0.5) {
               vec3 span = max(vec3(0.2), uClipMax - uClipMin);
@@ -169,15 +190,17 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
             vViewPos = mv.xyz;
             gl_Position = projectionMatrix * mv;
 
-            // Fine, razor-crisp holographic particle sizing (never blobby caviar spheres)
+            // Photorealistic RGB mode uses slightly fuller splats so surfaces fuse seamlessly without pinholes
+            float isReal = step(2.5, uPreset);
             float modelScale = length(vec3(modelMatrix[0][0], modelMatrix[0][1], modelMatrix[0][2]));
-            float worldR = aGeom.w * modelScale * 0.76 * uPointScale;
+            float radiusMult = mix(0.76, 1.18, isReal);
+            float worldR = aGeom.w * modelScale * radiusMult * uPointScale;
             vSplatRadiusEye = worldR;
 
             float eyeDist = max(0.03, -mv.z);
             float projPx = (worldR * projectionMatrix[1][1] * uViewportHeight) / eyeDist;
-            float minPx = mix(1.8, 2.1, uXrMode);
-            float maxPx = mix(5.6, 6.8, uXrMode);
+            float minPx = mix(mix(1.8, 2.1, uXrMode), mix(2.3, 2.8, uXrMode), isReal);
+            float maxPx = mix(mix(5.6, 6.8, uXrMode), mix(9.5, 12.0, uXrMode), isReal);
             gl_PointSize = clamp(projPx, minPx, maxPx) * (0.45 + 0.55 * vEdgeFade);
           }
         `,
@@ -197,6 +220,7 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
           in vec3 vWorldNormal;
           in vec3 vLocalNormal;
           in vec4 vGeom;
+          in vec3 vColor;
           in float vSplatRadiusEye;
           in vec2 vProjDepth;
           in float vEdgeFade;
@@ -213,7 +237,7 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
 
             // Subtle paraboloid depth offset -> clean fusion without bubbly self-shadowing
             float dome = 1.0 - r2;
-            float zEye = vViewPos.z + dome * vSplatRadiusEye * 0.24;
+            float zEye = vViewPos.z + dome * vSplatRadiusEye * 0.28;
             float ndcDepth = (vProjDepth.x * zEye + vProjDepth.y) / max(1e-4, -zEye);
             gl_FragDepth = clamp(ndcDepth * 0.5 + 0.5, 0.0, 1.0);
 
@@ -225,6 +249,29 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
             vec3 N = normalize(vWorldNormal);
             vec3 V = normalize(cameraPosition - vWorldPos);
             if (dot(N, V) < 0.0) N = -N;
+
+            // Preset 3: 真彩实景 (Photorealistic True-Color RGB + Surface Relief + Ambient Occlusion)
+            if (uPreset > 2.5) {
+              vec3 sunDir = normalize(vec3(0.52, 0.82, 0.44));
+              float sunDiff = max(dot(N, sunDir), 0.0);
+              float skyHemi = 0.5 + 0.5 * clamp(vLocalNormal.y, -1.0, 1.0);
+              float relief = (0.76 + 0.22 * sunDiff + 0.07 * skyHemi) * mix(0.60, 1.06, ao);
+              vec3 realCol = vColor * relief * (0.95 + 0.09 * exp(-r2 * 2.4));
+
+              // Warm architectural cutaway highlight when roof-slicing is active
+              if (uSliceMax < 1e5) {
+                float cutRim = smoothstep(uSliceMax - 0.30, uSliceMax, vLocalPos.y);
+                realCol = mix(realCol, vec3(1.0, 0.92, 0.72), cutRim * 0.65);
+              }
+
+              float rPeak = max(realCol.r, max(realCol.g, realCol.b));
+              if (rPeak > 0.90) {
+                float rolled = 0.90 + 0.10 * (1.0 - exp(-(rPeak - 0.90) * 2.5));
+                realCol *= rolled / rPeak;
+              }
+              outColor = vec4(realCol, 1.0);
+              return;
+            }
 
             // Normalized elevation & surface-type weights (100% general, zero indoor assumptions)
             float hNorm = clamp((vLocalPos.y - uYMin) / max(0.5, uYMax - uYMin), 0.0, 1.0);
@@ -327,6 +374,7 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
 
   return {
     get hasModel() { return !!pointsObj; },
+    get hasRGB() { return hasRGB; },
     get preset() { return presetKey; },
     get presetName() { return HOLO_PRESETS[presetKey].name; },
     get scanEnabled() { return scanEnabled; },
@@ -337,9 +385,11 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
       const {meta: m, floats, count, stride} = parsed;
       if (!count) return false;
       const cx = center[0] || 0, cy = center[1] || 0, cz = center[2] || 0;
+      const modelHasRGB = !!(m?.hasRGB && stride >= 13);
       const positions = new Float32Array(count * 3);
       const normals = new Float32Array(count * 3);
       const attrs = new Float32Array(count * 4);
+      const colors = modelHasRGB ? new Uint8Array(count * 3) : null;
 
       const xrCount = Math.min(count, XR_POINT_LIMIT);
       let sampleIndex = 0, detailIndex = xrCount;
@@ -362,6 +412,12 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
         attrs[p4 + 1] = floats[s + 7]; // intensity
         attrs[p4 + 2] = floats[s + 8]; // scatter
         attrs[p4 + 3] = floats[s + 9]; // adaptive radius (m)
+
+        if (colors) {
+          colors[p3]     = Math.min(255, Math.max(0, Math.round(floats[s + 10] * 255)));
+          colors[p3 + 1] = Math.min(255, Math.max(0, Math.round(floats[s + 11] * 255)));
+          colors[p3 + 2] = Math.min(255, Math.max(0, Math.round(floats[s + 12] * 255)));
+        }
       }
 
       const bMin = m.boundsMin || [cx - 10, cy - 10, cz - 2];
@@ -381,7 +437,11 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
       } else {
         uniforms.uHasClip.value = 0.0;
       }
-      return mountBuffers(positions, normals, attrs, count, yMin, yMax, sceneSpan, scale, m);
+      if (modelHasRGB) {
+        presetKey = 'real';
+        uniforms.uPreset.value = HOLO_PRESETS.real.id;
+      }
+      return mountBuffers(positions, normals, attrs, colors, count, yMin, yMax, sceneSpan, scale, m);
     },
     setFromCloud(cloud, scale) {
       clearCurrent();
@@ -392,12 +452,14 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
       const srcNrm = cloud.normals;
       const srcGeom = cloud.holoGeom;
       const srcBright = cloud.brightness;
+      const srcCol = cloud.colors?.length === count * 3 ? cloud.colors : null;
       const span = Math.max(...(cloud.extent || [10, 10, 4]));
       const fallbackR = Math.max(0.05, span / 320);
 
       const positions = new Float32Array(count * 3);
       const normals = new Float32Array(count * 3);
       const attrs = new Float32Array(count * 4);
+      const colors = srcCol ? new Uint8Array(count * 3) : null;
 
       const xrCount = Math.min(count, XR_POINT_LIMIT);
       let sampleIndex = 0, detailIndex = xrCount;
@@ -434,10 +496,20 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
           attrs[d4 + 2] = 0.15;
           attrs[d4 + 3] = fallbackR;
         }
+
+        if (colors) {
+          colors[d3]     = srcCol[s3];
+          colors[d3 + 1] = srcCol[s3 + 1];
+          colors[d3 + 2] = srcCol[s3 + 2];
+        }
       }
 
+      if (colors) {
+        presetKey = 'real';
+        uniforms.uPreset.value = HOLO_PRESETS.real.id;
+      }
       const sceneSpan = Math.max(cloud.extent?.[0] || 10, cloud.extent?.[1] || 10);
-      return mountBuffers(positions, normals, attrs, count, yMin, yMax, sceneSpan, scale, {count, source: 'pcd'});
+      return mountBuffers(positions, normals, attrs, colors, count, yMin, yMax, sceneSpan, scale, {count, source: 'pcd', hasRGB: !!colors});
     },
     setVisible(v) {
       visible = !!v;
@@ -445,6 +517,7 @@ export function createHoloCloudLayer(parent, initialPreset = 'cyber') {
     },
     setPreset(key) {
       if (!HOLO_PRESETS[key]) return;
+      if (key === 'real' && !hasRGB) return;
       presetKey = key;
       uniforms.uPreset.value = HOLO_PRESETS[key].id;
     },
@@ -614,6 +687,10 @@ export function createEDLCompositor(renderer) {
   }
 
   return {
+    setPhotorealistic(isReal) {
+      uniforms.uEdlStrength.value = isReal ? 0.80 : 0.72;
+      uniforms.uBloomStrength.value = isReal ? 0.10 : 0.78;
+    },
     render(scene, camera) {
       const size = renderer.getDrawingBufferSize(new T.Vector2());
       ensureTarget(size.x, size.y);
