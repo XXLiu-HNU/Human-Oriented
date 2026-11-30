@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Group, Vector3} from 'three';
-import {TableGesture, readInput, isHandInput, MIN_SCALE, MAX_SCALE} from '../viewer/manipulation.mjs';
+import {TableGesture, readInput, isHandInput, MIN_SCALE} from '../viewer/manipulation.mjs';
 
 const at = (x, y=0, z=0) => new Vector3(x,y,z);
 const close = (v, n) => assert.ok(Math.abs(v-n) < 1e-6, `${v} ≠ ${n}`);
@@ -28,7 +28,9 @@ test('双手旋转保持水平，缩放有限，过近的起始点安全', () =>
   gesture.update(at(-.1), at(.1));
   gesture.update(at(0,0,1), at(0,0,-1));
   close(table.rotation.y, Math.PI / 2);
-  close(table.scale.x, MAX_SCALE);
+  close(table.scale.x, 10);
+  gesture.update(at(0,0,2.5), at(0,0,-2.5));
+  close(table.scale.x, 20);
   gesture.update(at(0), at(.001));
   close(table.scale.x, MIN_SCALE);
   gesture.update(null,null);

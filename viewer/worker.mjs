@@ -10,7 +10,7 @@ self.onmessage = ({data}) => {
       const values = pose[1].trim().split(/\s+/).map(Number);
       if (values.length === 7 && values.every(Number.isFinite)) cloud.live.pose = values;
     }
-    self.postMessage({cloud}, [cloud.positions.buffer, cloud.normals.buffer, cloud.sourceXYZ.buffer, cloud.brightness.buffer]);
+    self.postMessage({cloud}, [cloud.positions.buffer, cloud.normals.buffer, cloud.holoGeom.buffer, cloud.sourceXYZ.buffer, cloud.brightness.buffer]);
   } catch (error) {
     self.postMessage({error: error.message});
   }

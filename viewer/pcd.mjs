@@ -86,33 +86,58 @@ function smallestEigenvector3(a00, a11, a22, a01, a02, a12) {
   let k = 0;
   if (a[4] < a[0]) k = 1;
   if (a[8] < a[k * 3 + k]) k = 2;
+  const l0 = Math.max(0, a[0]), l1 = Math.max(0, a[4]), l2 = Math.max(0, a[8]);
+  const lMin = Math.max(0, a[k * 3 + k]);
+  const lSum = l0 + l1 + l2;
+  const scatter = lSum > 1e-10 ? Math.min(1, Math.max(0, (3 * lMin) / lSum)) : 0;
   let nx = v[k], ny = v[3 + k], nz = v[6 + k];
   const len = Math.hypot(nx, ny, nz);
-  if (!(len > 1e-8)) return [0, 1, 0];
+  if (!(len > 1e-8)) return [0, 1, 0, scatter];
   nx /= len; ny /= len; nz /= len;
   if (Math.abs(ny) >= 0.6) {
     if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
   } else if (nx * 0.7 + nz * 0.7 < 0) {
     nx = -nx; ny = -ny; nz = -nz;
   }
-  return [nx, ny, nz];
+  return [nx, ny, nz, scatter];
 }
 
-function estimateNormals(positions, count, extent) {
+function estimateGeometry(positions, brightness, count, extent) {
   const normals = new Float32Array(count * 3);
+  const holoGeom = new Float32Array(count * 4);
   const span = Math.max(...extent);
+  const defaultRadius = Math.max(0.04, span / 320);
   if (count < 8 || !(span > 0)) {
-    for (let i = 0; i < count; i++) normals[i * 3 + 1] = 1;
-    return normals;
+    for (let i = 0; i < count; i++) {
+      normals[i * 3 + 1] = 1;
+      const g = i * 4;
+      holoGeom[g] = 0.85;
+      holoGeom[g + 1] = brightness[i];
+      holoGeom[g + 2] = 0;
+      holoGeom[g + 3] = defaultRadius;
+    }
+    return {normals, holoGeom};
   }
-  const invCell = 1 / Math.max(span / 80, 0.01);
+  const cellSize = Math.max(span / 80, 0.01);
+  const invCell = 1 / cellSize;
   const pointVoxel = new Int32Array(count);
   const map = new Map();
   // Packed stats per voxel: [n, sx, sy, sz, sxx, syy, szz, sxy, sxz, syz]
   const voxels = [];
+
+  // 2D XZ sky-visibility height grid for O(N) point-level Ambient Occlusion (AO)
+  const aoCell = Math.max(span / 180, 0.08);
+  const invAoCell = 1 / aoCell;
+  const colMaxY = new Map();
+  const pointCol = new Int32Array(count);
+  let yLo = Infinity, yHi = -Infinity;
+
   for (let i = 0; i < count; i++) {
     const k = i * 3;
     const x = positions[k], y = positions[k + 1], z = positions[k + 2];
+    if (y < yLo) yLo = y;
+    if (y > yHi) yHi = y;
+
     const gx = Math.floor(x * invCell) + 512;
     const gy = Math.floor(y * invCell) + 512;
     const gz = Math.floor(z * invCell) + 512;
@@ -129,31 +154,58 @@ function estimateNormals(positions, count, extent) {
     v[1] += x; v[2] += y; v[3] += z;
     v[4] += x * x; v[5] += y * y; v[6] += z * z;
     v[7] += x * y; v[8] += x * z; v[9] += y * z;
+
+    const ax = Math.floor(x * invAoCell) + 2048;
+    const az = Math.floor(z * invAoCell) + 2048;
+    const aKey = ax * 4096 + az;
+    pointCol[i] = aKey;
+    const prevY = colMaxY.get(aKey);
+    if (prevY === undefined || y > prevY) colMaxY.set(aKey, y);
   }
+
   const vNormals = new Float32Array(voxels.length * 3);
+  const vScatter = new Float32Array(voxels.length);
+  const vRadius = new Float32Array(voxels.length);
+  const minR = Math.max(0.03, span / 650);
+  const maxR = Math.max(0.12, span / 180);
+
   for (let id = 0; id < voxels.length; id++) {
     const v = voxels[id];
     const n = v[0];
+    // Approximate local spacing inside voxel
+    vRadius[id] = Math.min(maxR, Math.max(minR, (cellSize * 0.65) / Math.cbrt(Math.max(1, n))));
     if (n < 4) {
       vNormals[id * 3 + 1] = 1;
+      vScatter[id] = 0.25;
       continue;
     }
     const mx = v[1] / n, my = v[2] / n, mz = v[3] / n;
-    const [nx, ny, nz] = smallestEigenvector3(
+    const [nx, ny, nz, sc] = smallestEigenvector3(
       v[4] / n - mx * mx, v[5] / n - my * my, v[6] / n - mz * mz,
       v[7] / n - mx * my, v[8] / n - mx * mz, v[9] / n - my * mz
     );
     vNormals[id * 3] = nx;
     vNormals[id * 3 + 1] = ny;
     vNormals[id * 3 + 2] = nz;
+    vScatter[id] = sc;
   }
+
+  const aoDecay = Math.max(1.8, (yHi - yLo) * 0.28);
   for (let i = 0; i < count; i++) {
-    const src = pointVoxel[i] * 3, dst = i * 3;
+    const vid = pointVoxel[i];
+    const src = vid * 3, dst = i * 3, g = i * 4;
     normals[dst] = vNormals[src];
     normals[dst + 1] = vNormals[src + 1];
     normals[dst + 2] = vNormals[src + 2];
+
+    const above = Math.max(0, (colMaxY.get(pointCol[i]) ?? positions[dst + 1]) - positions[dst + 1]);
+    const ao = Math.min(1, Math.max(0.32, 0.36 + 0.64 * Math.exp(-above / aoDecay)));
+    holoGeom[g] = ao;
+    holoGeom[g + 1] = Math.pow(Math.min(1, Math.max(0, brightness[i])), 0.78);
+    holoGeom[g + 2] = vScatter[vid];
+    holoGeom[g + 3] = vRadius[vid];
   }
-  return normals;
+  return {normals, holoGeom};
 }
 
 export function parsePCD(input) {
@@ -240,6 +292,6 @@ export function parsePCD(input) {
     brightness[i] = Number.isFinite(brightness[i]) && highI > lowI
       ? Math.min(1, Math.max(0, (brightness[i] - lowI) / (highI - lowI))) : 0.75;
   }
-  const normals = estimateNormals(positions, count, extent);
-  return {positions, normals, center: mid, sourceXYZ: raw.subarray(0, count * 3), brightness: brightness.subarray(0, count), count, extent, encoding};
+  const {normals, holoGeom} = estimateGeometry(positions, brightness, count, extent);
+  return {positions, normals, holoGeom, center: mid, sourceXYZ: raw.subarray(0, count * 3), brightness: brightness.subarray(0, count), count, extent, encoding};
 }

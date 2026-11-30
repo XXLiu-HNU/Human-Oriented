@@ -13,10 +13,14 @@ const routes = new Map(Object.entries({
   '/addons/loaders/GLTFLoader.js': 'node_modules/three/examples/jsm/loaders/GLTFLoader.js',
   '/addons/utils/BufferGeometryUtils.js': 'node_modules/three/examples/jsm/utils/BufferGeometryUtils.js',
   '/models/yunque-M-lite.glb': 'viewer/models/yunque-M-lite.glb',
-  '/maps/field-20261127.pcd': 'maps/field-20261127.pcd'
+  '/maps/field-20261127.pcd': 'maps/field-20261127.pcd',
+  '/maps/replay-bag.pcd': 'maps/replay-bag.pcd',
+  '/maps/replay-bag.hcloud': 'maps/replay-bag.hcloud',
+  '/maps/outdoor.pcd': 'outdoor.pcd',
+  '/maps/outdoor.hcloud': 'maps/outdoor.hcloud'
 }));
-for (const path of ['main.mjs','worker.mjs','pcd.mjs','manipulation.mjs','xr-input.mjs','xr-ui.mjs','palm.mjs','lesson.mjs','audio.mjs','sandtable.mjs','live.mjs','replay-map.mjs','drone.mjs','style.css']) routes.set('/' + path, 'viewer/' + path);
-const mime = {glb: 'model/gltf-binary', html: 'text/html; charset=utf-8', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css'};
+for (const path of ['main.mjs','worker.mjs','pcd.mjs','manipulation.mjs','xr-input.mjs','xr-ui.mjs','palm.mjs','lesson.mjs','audio.mjs','sandtable.mjs','holo-cloud.mjs','live.mjs','replay-map.mjs','drone.mjs','style.css']) routes.set('/' + path, 'viewer/' + path);
+const mime = {glb: 'model/gltf-binary', hcloud: 'application/octet-stream', html: 'text/html; charset=utf-8', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', json: 'application/json; charset=utf-8'};
 const port = Number(process.env.PORT || 8765);
 const liveDir = process.env.PICO_LIVE_DIR || join(process.env.XDG_RUNTIME_DIR || tmpdir(), 'pico-vr-' + (process.getuid?.() ?? 'user'));
 async function liveSnapshot(req, res) {

@@ -1,9 +1,10 @@
 import * as T from 'three';
 
 export const DOCK_BUTTONS = [
+  {id: 'mode', label: '全息点', icon: 'voxel'},
+  {id: 'slice', label: '完整', icon: 'slice'},
   {id: 'probe', label: '指尖坐标', icon: 'pick'},
   {id: 'lesson', label: '练习', icon: 'lesson'},
-  {id: 'slice', label: '完整', icon: 'slice'},
   {id: 'sizeDown', label: '点小', icon: 'minus'},
   {id: 'sizeUp', label: '点大', icon: 'plus'},
   {id: 'palette', label: '配色', icon: 'palette'},
@@ -18,10 +19,10 @@ const REPLAY_BUTTONS = [
 const ALL_BUTTONS = [...DOCK_BUTTONS, ...REPLAY_BUTTONS];
 
 export const DOCK_LAYOUT = {
-  width: 0.48,
+  width: 0.52,
   height: 0.068,
   padX: 0.014,
-  gap: 0.007,
+  gap: 0.006,
   hitDepth: 0.085,
   pokeDepth: 0.024,
   hitPadY: 0.016,
@@ -92,7 +93,25 @@ function drawIcon(ctx, icon, cx, cy, r, color) {
   ctx.lineWidth = 3.2;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  if (icon === 'pick') {
+  if (icon === 'voxel') {
+    // Isometric wireframe cube icon for Voxel Digital Twin mode
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r * 0.78);
+    ctx.lineTo(cx + r * 0.70, cy - r * 0.36);
+    ctx.lineTo(cx + r * 0.70, cy + r * 0.40);
+    ctx.lineTo(cx, cy + r * 0.80);
+    ctx.lineTo(cx - r * 0.70, cy + r * 0.40);
+    ctx.lineTo(cx - r * 0.70, cy - r * 0.36);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.70, cy - r * 0.36);
+    ctx.lineTo(cx, cy + r * 0.02);
+    ctx.lineTo(cx + r * 0.70, cy - r * 0.36);
+    ctx.moveTo(cx, cy + r * 0.02);
+    ctx.lineTo(cx, cy + r * 0.80);
+    ctx.stroke();
+  } else if (icon === 'pick') {
     ctx.beginPath();
     ctx.arc(cx, cy, r * 0.65, 0, Math.PI * 2);
     ctx.stroke();
@@ -284,7 +303,7 @@ export function createXRDock(onAction) {
       const x = padX + i * (btnW + gap);
       const isHover = i + indexOffset === hovered && enabled(i + indexOffset);
       const isFlash = i + indexOffset === flashIndex && now < flashUntil;
-      const isToggleOn = (btn.id === 'spin' && uiState.spin) || (btn.id === 'probe' && uiState.probing) || (btn.id === 'slice' && uiState.sliceActive);
+      const isToggleOn = (btn.id === 'spin' && uiState.spin) || (btn.id === 'probe' && uiState.probing) || (btn.id === 'slice' && uiState.sliceActive) || (btn.id === 'mode' && uiState.modeActive);
 
       ctx.save();
       if (!enabled(i + indexOffset)) ctx.globalAlpha = .38;
@@ -316,7 +335,8 @@ export function createXRDock(onAction) {
       drawIcon(ctx, btn.icon, cx, btnY + 58, 26, fg);
 
       let label = btn.label;
-      if (btn.id === 'lesson' && uiState.lessonActive) label = confirmExitAt === null ? '退出练习' : '确认退出';
+      if (btn.id === 'mode') label = uiState.modeLabel || '建筑';
+      else if (btn.id === 'lesson' && uiState.lessonActive) label = confirmExitAt === null ? '退出练习' : '确认退出';
       else if (btn.id === 'slice' && uiState.sliceLabel) label = uiState.sliceLabel;
       else if (btn.id === 'replay' && !uiState.playingRecording) label = '从头播放';
       else if (btn.id === 'palette') label = uiState.paletteName;

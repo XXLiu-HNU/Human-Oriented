@@ -1,7 +1,7 @@
 import {Matrix4, Vector3, MathUtils} from 'three';
 
 export const MIN_SCALE = 0.2;
-export const MAX_SCALE = 8;
+export const MAX_SCALE = 20;
 const PINCH_START_MIN_Y = -0.46; // Relative to viewer eye Y: blocks waist/lap resting hands from starting a pinch.
 const PINCH_HOLD_MIN_Y = -0.62;  // Hysteresis so an active chest-level drag can move downward smoothly.
 

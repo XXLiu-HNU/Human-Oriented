@@ -27,10 +27,13 @@ function makeRibbonGeometry(outerPts, innerPts) {
 
 export function createBase(width, depth, height, title = '') {
   const base = new T.Group();
-  const w = Math.max(0.16, width + 0.06);
-  const d = Math.max(0.16, depth + 0.06);
+  // Compact 6%-8% margin around the actual building footprint so architecture is the visual hero
+  const marginX = Math.max(0.022, width * 0.07);
+  const marginZ = Math.max(0.022, depth * 0.07);
+  const w = Math.max(0.14, width + marginX * 2);
+  const d = Math.max(0.14, depth + marginZ * 2);
   const x = w / 2, z = d / 2;
-  const cut = Math.min(0.024, x / 3.8, z / 3.8);
+  const cut = Math.min(0.018, x / 4.5, z / 4.5);
   const rim = makeChamferLoop(x, z, cut);
 
   const line = (coords, color, opacity) => {
@@ -84,13 +87,13 @@ export function createBase(width, depth, height, title = '') {
   plate.position.y = -0.0015;
   plate.renderOrder = -3;
 
-  // Real-thickness glowing border ribbon (visible on high-DPI PICO 4 Ultra!)
-  const rimThick = 0.0042;
+  // Slim, understated border ribbon so the architecture is the clear visual hero
+  const rimThick = 0.0018;
   const innerRim = makeChamferLoop(Math.max(0.02, x - rimThick), Math.max(0.02, z - rimThick), Math.max(0.004, cut - rimThick * 0.4));
   const borderMat = new T.MeshBasicMaterial({
-    color: 0x5fe6d6,
+    color: 0x4dbcb8,
     transparent: true,
-    opacity: 0.94,
+    opacity: 0.52,
     depthWrite: false,
     side: T.DoubleSide
   });
@@ -99,13 +102,13 @@ export function createBase(width, depth, height, title = '') {
   border.position.y = 0.0005;
   border.renderOrder = -1;
 
-  // Outer soft halo frame
-  const haloExpand = 0.009;
+  // Minimal outer halo
+  const haloExpand = 0.0035;
   const outerHalo = makeChamferLoop(x + haloExpand, z + haloExpand, cut + haloExpand * 0.4);
   const haloMat = new T.MeshBasicMaterial({
-    color: 0x45d4c8,
+    color: 0x3ba8a6,
     transparent: true,
-    opacity: 0.34,
+    opacity: 0.09,
     depthWrite: false,
     side: T.DoubleSide
   });
@@ -114,23 +117,22 @@ export function createBase(width, depth, height, title = '') {
   halo.position.y = -0.0005;
   halo.renderOrder = -2;
 
-  // Lower floating holographic under-rim (gives 3D slab depth like reference image)
-  const underScale = 0.96;
+  // Lower floating holographic under-rim
+  const underScale = 0.975;
   const underRim = makeChamferLoop(x * underScale, z * underScale, cut * underScale);
   const underCoords = [];
   underRim.forEach(([u, v], i) => {
     const [a, b] = underRim[(i + 1) % underRim.length];
-    underCoords.push(u, -0.011, v, a, -0.011, b);
-    // Vertical struts at chamfer corners
+    underCoords.push(u, -0.008, v, a, -0.008, b);
     const [ru, rv] = rim[i];
-    underCoords.push(ru, 0, rv, u, -0.011, v);
+    underCoords.push(ru, 0, rv, u, -0.008, v);
   });
-  const underFrame = line(underCoords, 0x4dbcb8, 0.65);
+  const underFrame = line(underCoords, 0x3b8f94, 0.18);
   underFrame.renderOrder = -2;
 
-  // Grid lines
+  // Very quiet sparse architectural base grid (clearly distinct from the building's floor)
   const grid = [];
-  const step = Math.max(0.04, Math.min(w, d) / 10);
+  const step = Math.max(0.06, Math.min(w, d) / 6);
   for (let u = step; u < x - cut * 0.8; u += step) {
     for (const sign of [-1, 1]) grid.push(sign * u, 0, -z + 0.005, sign * u, 0, z - 0.005);
   }
@@ -138,7 +140,7 @@ export function createBase(width, depth, height, title = '') {
     for (const sign of [-1, 1]) grid.push(-x + 0.005, 0, sign * v, x - 0.005, 0, sign * v);
   }
   grid.push(-x + 0.005, 0, 0, x - 0.005, 0, 0, 0, 0, -z + 0.005, 0, 0, z - 0.005);
-  const gridLines = line(grid, 0x52a8a6, 0.46);
+  const gridLines = line(grid, 0x3a7a82, 0.10);
   gridLines.renderOrder = -2;
 
   // Crisp bright chamfer accents

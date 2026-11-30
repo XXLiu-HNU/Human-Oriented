@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {OrbitControls} from '/lib/OrbitControls.js';
 import {createBase} from './sandtable.mjs';
+import {createHoloCloudLayer, createEDLCompositor, parseHoloCloud, HOLO_PRESETS, HOLO_PRESET_ORDER} from './holo-cloud.mjs';
 import {createXRInput} from './xr-input.mjs';
 import {createSoundFX} from './audio.mjs';
 import {pickCloudPoint, worldToPCD} from './manipulation.mjs';
@@ -26,12 +27,14 @@ const BASE_LABELS = ['全底座', '极简框', '纯点云'];
 const el = id => document.getElementById(id);
 const stage = el('stage');
 const sizeInput = el('size');
+const modeBtn = el('view-mode');
 const sliceBtn = el('slice');
 const paletteBtn = el('palette');
 const spinBtn = el('spin');
 const heightKeyBar = document.querySelector('.height-key b');
 
 let pointSize = 1;
+let viewMode = 'holo'; // 'holo' | 'cloud'
 let paletteIndex = 0;
 let sliceIndex = 0;
 let baseStyle = 0;
@@ -71,8 +74,31 @@ controls.enablePan = false;
 controls.minDistance = 0.12;
 controls.maxDistance = 3;
 
+const urlParams = new URLSearchParams(location.search);
+const initialHoloPreset = HOLO_PRESETS[urlParams.get('holo')] ? urlParams.get('holo') : 'cyber';
+const initialViewAngle = urlParams.get('view') || 'iso';
+const initialSceneParam = urlParams.get('scene') || 'outdoor'; // 'outdoor' | 'indoor' | 'field'
+const initialModeParam = urlParams.get('mode'); // 'holo' | 'cloud'
+const initialScanParam = urlParams.get('scan');
+const edlEnabled = urlParams.get('edl') !== '0';
+if (initialModeParam && ['holo', 'cloud'].includes(initialModeParam)) viewMode = initialModeParam;
+if (urlParams.get('clean') === '1') {
+  document.body.style.padding = '0';
+  document.body.style.maxWidth = 'none';
+  for (const sel of ['header', '.panel', '.casting', '.scene-label', '.tools', '.hint', '.height-key']) {
+    const node = document.querySelector(sel);
+    if (node) node.style.display = 'none';
+  }
+  const mainEl = document.querySelector('main');
+  if (mainEl) mainEl.style.border = 'none';
+  stage.style.height = '100vh';
+}
+
 const table = new THREE.Group();
 scene.add(table);
+const holoCloudLayer = createHoloCloudLayer(table, initialHoloPreset);
+const edlCompositor = createEDLCompositor(renderer);
+if (initialScanParam === '0') holoCloudLayer.setScanEnabled(false);
 const updateDrone = createDrone(table);
 
 let points, surface, cloudReady = false, xrAvailable = false, pendingPlacement = true;
@@ -213,30 +239,55 @@ function pick(ray) {
   el('coordinate').textContent = pickText;
 }
 
+function activeViewMode() {
+  if (viewMode === 'holo' && !holoCloudLayer.hasModel) return 'cloud';
+  return viewMode;
+}
+
 function syncUIState() {
+  const mode = activeViewMode();
   sizeInput.value = String(Math.round(pointSize * 100));
   pointMaterial.uniforms.palette.value = paletteIndex;
   pointMaterial.uniforms.sliceMax.value = SLICE_MODES[sliceIndex].max;
+  holoCloudLayer.setSliceMax(SLICE_MODES[sliceIndex].max);
+  holoCloudLayer.setPointScale(pointSize);
+  holoCloudLayer.setVisible(mode === 'holo');
+  if (points) points.visible = mode === 'cloud';
   if (heightKeyBar) heightKeyBar.style.background = PALETTES[paletteIndex].gradient;
+  const modeLabels = {holo: '全息点云', cloud: '原始点云'};
+  const dockModeLabels = {holo: '全息点', cloud: '点云'};
+  if (modeBtn) {
+    modeBtn.textContent = '模式：' + modeLabels[mode];
+    modeBtn.classList.toggle('active', mode !== 'cloud');
+  }
   if (sliceBtn) {
     sliceBtn.textContent = '剖切：' + SLICE_MODES[sliceIndex].label;
     sliceBtn.classList.toggle('active', sliceIndex > 0);
   }
-  if (paletteBtn) paletteBtn.textContent = '配色：' + PALETTES[paletteIndex].name;
+  if (paletteBtn) {
+    paletteBtn.textContent = mode === 'holo'
+      ? '风格：' + holoCloudLayer.presetName
+      : '配色：' + PALETTES[paletteIndex].name;
+  }
   if (spinBtn) {
     spinBtn.textContent = autoSpin ? '停止自转' : '自动旋转';
     spinBtn.classList.toggle('active', autoSpin);
   }
   if (surface) surface.setStyle(baseStyle);
-  el('pick').setAttribute('aria-pressed', String(picking));
-  el('pick').textContent = picking ? '结束取点' : '取点';
-  el('pick').classList.toggle('active', picking);
+  const pickEl = el('pick');
+  if (pickEl) {
+    pickEl.setAttribute('aria-pressed', String(picking));
+    pickEl.textContent = picking ? '结束取点' : '取点';
+    pickEl.classList.toggle('active', picking);
+  }
   renderer.domElement.style.cursor = picking ? 'crosshair' : '';
   input.setUIState({
     probing,
+    modeLabel: dockModeLabels[mode],
+    modeActive: mode !== 'cloud',
     sliceLabel: SLICE_MODES[sliceIndex].label,
     sliceActive: sliceIndex > 0,
-    paletteName: PALETTES[paletteIndex].name,
+    paletteName: mode === 'holo' ? holoCloudLayer.presetName : PALETTES[paletteIndex].name,
     spin: autoSpin,
     baseLabel: BASE_LABELS[baseStyle],
     pointPct: Math.round(pointSize * 100)
@@ -269,11 +320,19 @@ function handleAction(id) {
   } else if (id === 'sizeUp') {
     pointSize = Math.min(1.8, Math.round((pointSize + 0.15) * 100) / 100);
     syncUIState();
+  } else if (id === 'mode') {
+    viewMode = activeViewMode() === 'holo' ? 'cloud' : 'holo';
+    syncUIState();
   } else if (id === 'slice') {
     sliceIndex = (sliceIndex + 1) % SLICE_MODES.length;
     syncUIState();
   } else if (id === 'palette') {
-    paletteIndex = (paletteIndex + 1) % PALETTES.length;
+    if (activeViewMode() === 'holo') {
+      const nextIdx = (HOLO_PRESET_ORDER.indexOf(holoCloudLayer.preset) + 1) % HOLO_PRESET_ORDER.length;
+      holoCloudLayer.setPreset(HOLO_PRESET_ORDER[nextIdx]);
+    } else {
+      paletteIndex = (paletteIndex + 1) % PALETTES.length;
+    }
     syncUIState();
   } else if (id === 'spin') {
     autoSpin = !autoSpin;
@@ -310,6 +369,7 @@ sizeInput.oninput = event => {
   pointSize = Number(event.target.value) / 100;
   syncUIState();
 };
+if (modeBtn) modeBtn.onclick = () => handleAction('mode');
 if (sliceBtn) sliceBtn.onclick = () => handleAction('slice');
 if (paletteBtn) paletteBtn.onclick = () => handleAction('palette');
 if (spinBtn) spinBtn.onclick = () => handleAction('spin');
@@ -319,7 +379,8 @@ function resetPreview() {
   if (surface) surface.setActive(false);
   table.position.set(0, 0, 0);
   table.rotation.set(0, 0, 0);
-  camera.position.set(0.32, 0.38, 0.65).multiplyScalar(Math.max(1, 1.25 / camera.aspect));
+  // Ideal oblique cutaway camera so the architectural diorama fills the primary viewport
+  camera.position.set(0.24, 0.36, 0.46).multiplyScalar(Math.max(1, 1.15 / camera.aspect));
   controls.target.set(0, 0, 0);
   controls.update();
 }
@@ -341,7 +402,10 @@ function display(cloud, name, live = false) {
     geometry.setAttribute('brightness', new THREE.BufferAttribute(cloud.brightness, 1));
     if (cloud.normals) geometry.setAttribute('surfaceNormal', new THREE.BufferAttribute(cloud.normals, 3));
     if (continuing) geometry.translate(shift.x, shift.y, shift.z);
+    if (!live) holoCloudLayer.setFromCloud(cloud, scale);
     geometry.scale(scale, scale, scale);
+  } else if (!continuing) {
+    holoCloudLayer.clear();
   }
   shift.multiplyScalar(scale);
   if (points) {
@@ -360,6 +424,7 @@ function display(cloud, name, live = false) {
     el('coordinate').textContent = picking ? '点击点云读取原始 PCD 坐标' : '';
   }
   points = new THREE.Points(geometry, pointMaterial);
+  points.visible = activeViewMode() === 'cloud';
   const [width, depth, height] = cloud.extent.map(x => x * scale);
   const heightRange = Math.max(0.001, height);
   pointMaterial.uniforms.heightRange.value = heightRange;
@@ -374,6 +439,56 @@ function display(cloud, name, live = false) {
   }
   pointMaterial.uniforms.heightCenter.value = shift.y;
   if (!continuing) {
+    const fitViewToBounds = (bMin, bMax) => {
+      if (!bMin || !bMax || !surface) return;
+      const aw = Math.max(0.05, (bMax[0] - bMin[0]) * scale);
+      const ad = Math.max(0.05, (bMax[1] - bMin[1]) * scale);
+      const ah = Math.max(0.02, (bMax[2] - bMin[2]) * scale);
+      const acx = ((bMin[0] + bMax[0]) * 0.5 - center[0]) * scale;
+      const acz = (center[1] - (bMin[1] + bMax[1]) * 0.5) * scale;
+      const acy = ((bMin[2] + bMax[2]) * 0.5 - center[2]) * scale;
+      table.remove(surface.base);
+      surface.dispose();
+      surface = createBase(aw, ad, ah, name);
+      surface.base.position.set(acx, acy - ah / 2 - 0.008, acz);
+      table.add(surface.base);
+      if (!renderer.xr.isPresenting) {
+        controls.target.set(acx, acy, acz);
+        const radius = Math.max(aw, ad, 0.22);
+        if (initialViewAngle === 'top') {
+          camera.position.set(acx, acy + radius * 1.48, acz + 0.02);
+        } else if (initialViewAngle === 'low') {
+          camera.position.set(acx + radius * 0.72, acy + radius * 0.34, acz + radius * 0.88);
+        } else if (initialViewAngle === 'closeup') {
+          controls.target.set(acx, acy, acz + ad * 0.08);
+          camera.position.set(acx + radius * 0.30, acy + radius * 0.22, acz + radius * 0.36);
+        } else {
+          camera.position.set(acx + radius * 0.56, acy + radius * 0.68, acz + radius * 0.78);
+        }
+        controls.update();
+      }
+    };
+
+    const holoUrlMap = {
+      'outdoor.pcd': '/maps/outdoor.hcloud',
+      'replay-bag.pcd': '/maps/replay-bag.hcloud'
+    };
+    const holoUrl = holoUrlMap[name] || null;
+    if (holoUrl && !live) {
+      fetch(holoUrl)
+        .then(r => r.ok ? r.arrayBuffer() : null)
+        .then(buf => {
+          if (!buf || el('name').textContent !== name) return;
+          const parsed = parseHoloCloud(buf);
+          if (holoCloudLayer.setModel(parsed, center, scale)) {
+            fitViewToBounds(parsed.meta?.boundsMin, parsed.meta?.boundsMax);
+            if (!initialModeParam) viewMode = 'holo';
+            syncUIState();
+          }
+        })
+        .catch(() => {});
+    }
+
     surface = live ? createBase(.6, .6, 0, name) : createBase(width, depth, height, name);
     table.add(surface.base);
     syncUIState();
@@ -501,10 +616,13 @@ function startSource(recording) {
         map = createReplayMap(meta);
         map.append(rows);
         display({...map, encoding: meta.frame}, 'FAST-LIO 探索回放');
+        voxelLayer.beginStream({...meta, scale: map.scale, center: map.center});
+        voxelLayer.appendStream(rows);
         liveSession = meta;
         updateEnter();
       } else {
         map.append(rows);
+        voxelLayer.appendStream(rows);
         showPointCount(map.geometry.drawRange.count, meta.frame);
       }
       showDrone(pose, meta.version === 3 ? '当前扫描无同步里程计' : '此记录没有可用的同坐标系里程计');
@@ -550,11 +668,20 @@ el('file').onchange = event => {
   });
 };
 
+const SCENE_FILES = {
+  outdoor: {name: 'outdoor.pcd', url: '/maps/outdoor.pcd'},
+  indoor: {name: 'replay-bag.pcd', url: '/maps/replay-bag.pcd'},
+  field: {name: 'field-20261127.pcd', url: '/maps/field-20261127.pcd'}
+};
+
 function loadSample() {
-  load('field-20261127.pcd', async () => {
-    const res = await fetch('/maps/field-20261127.pcd');
-    if (!res.ok) throw Error('样例读取失败，可以使用「打开 PCD」选择文件');
-    return res.arrayBuffer();
+  const chosen = SCENE_FILES[initialSceneParam] || SCENE_FILES.indoor;
+  load(chosen.name, async () => {
+    const res = await fetch(chosen.url);
+    if (res.ok) return res.arrayBuffer();
+    const fallback = await fetch('/maps/field-20261127.pcd');
+    if (!fallback.ok) throw Error('样例读取失败，可以使用「打开 PCD」选择文件');
+    return fallback.arrayBuffer();
   });
 }
 if (new URLSearchParams(location.search).get('replay') === '1') startSource(true);
@@ -611,6 +738,7 @@ renderer.setAnimationLoop((time, frame) => {
   const dt = prevLoopTime ? Math.min(0.05, Math.max(0, (time - prevLoopTime) / 1000)) : 0;
   prevLoopTime = time;
   if (surface) surface.update(time * 0.001);
+  holoCloudLayer.update(!!frame, dt, renderer.domElement.height);
   if (lastDronePose) updateDrone(lastDronePose, cloudCenter, displayScale, surface?.base?.position.y ?? -0.1, time);
 
   if (frame) {
@@ -647,7 +775,11 @@ renderer.setAnimationLoop((time, frame) => {
     pointMaterial.uniforms.pixelScale.value = renderer.domElement.height * 0.00105;
   }
   pointMaterial.uniforms.pointSize.value = pointSize;
-  renderer.render(scene, camera);
+  if (!frame && edlEnabled && activeViewMode() === 'holo') {
+    edlCompositor.render(scene, camera);
+  } else {
+    renderer.render(scene, camera);
+  }
 });
 
 const readyTip = '张开手，掌心朝上托回地图。捏合拖动，双手拉开放大，食指伸入读取坐标。';
@@ -663,12 +795,24 @@ checkXR();
 navigator.xr?.addEventListener('devicechange', checkXR);
 
 async function enterXR(withLesson) {
+  if (startingXR || renderer.xr.isPresenting) return;
   sound.unlock();
   startingXR = true;
   updateEnter();
   let session;
+  let pageLeft = false;
+  const onPageHide = () => {
+    pageLeft = true;
+    session?.end().catch(() => {});
+  };
+  window.addEventListener('pagehide', onPageHide, {once: true});
   try {
     session = await navigator.xr.requestSession('immersive-ar', {requiredFeatures: ['local'], optionalFeatures: ['hand-tracking']});
+    if (pageLeft) {
+      await session.end();
+      return;
+    }
+    session.addEventListener('end', () => window.removeEventListener('pagehide', onPageHide), {once: true});
     marker.visible = false;
     input.attach(session, () => { pendingPlacement = true; });
     session.addEventListener('end', () => {
@@ -690,8 +834,11 @@ async function enterXR(withLesson) {
     syncUIState();
     message('');
   } catch (error) {
+    window.removeEventListener('pagehide', onPageHide);
     if (session) await session.end().catch(() => {});
-    message('无法进入悬浮模式：' + error.message);
+    const hint = !session && error.name === 'NotSupportedError' && xrAvailable
+      ? '。请先退出其他页面的沉浸体验，再点「直接进入」。如果仍提示失败，请重启头显浏览器。' : '';
+    if (!pageLeft) message('无法进入悬浮模式：' + error.message + hint);
   } finally {
     startingXR = false;
     updateEnter();
