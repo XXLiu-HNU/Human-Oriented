@@ -15,6 +15,7 @@ C2-Explorer/src/swarm_exploration/utils/lkh_tsp_solver/resource/*.tsp
 C2-Explorer/src/swarm_exploration/utils/lkh_tsp_solver/resource/*.par
 C2-Explorer/src/swarm_exploration/utils/lkh_tsp_solver/resource/*.tour
 
-# Large local PCD maps (keep repo sample field-20261127.pcd)
+# Large local PCD maps (keep repo sample field-20261127.pcd and forest_rescue_large.pcd)
 maps/*.pcd
 !maps/field-20261127.pcd
+!maps/forest_rescue_large.pcd
