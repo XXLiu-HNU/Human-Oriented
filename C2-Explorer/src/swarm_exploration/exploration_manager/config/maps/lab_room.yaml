@@ -1,0 +1,13 @@
+sdf_map/box_min_x: -30.5
+sdf_map/box_min_y: -20.5
+sdf_map/box_min_z: 0.6
+
+sdf_map/box_max_x: 30.5
+sdf_map/box_max_y: 20.5
+sdf_map/box_max_z: 2.2
+
+sdf_map/map_size_x: 68.0
+sdf_map/map_size_y: 48.0
+sdf_map/map_size_z: 5.0
+
+sdf_map/resolution: 0.1

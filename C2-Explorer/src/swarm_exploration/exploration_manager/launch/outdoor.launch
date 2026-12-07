@@ -1,0 +1,186 @@
+<launch>
+
+  <!-- Global odom prefix -->
+  <arg name="odom_prefix" value="/lidar_slam/odom" />
+  <arg name="drone_num" default="4"/>
+  <arg name="use_gpu" default="true"/>
+
+  <arg name="resolution" value="0.25" />
+  <arg name="lidar_pitch" value="$(eval 0 * 3.1415926 / 180.0)" />
+
+  <arg name="map_model" default="outdoor"/>
+
+  <arg name="max_vel" value="3.0" />
+  <arg name="max_acc" value="2.5" />
+
+  <arg name="sensor_pose_topic" default="pcl_render_node/sensor_pose"/>
+  <arg name="depth_topic" default="pcl_render_node/depth"/>
+  <arg name="cloud_topic" default="pcl_render_node/cloud"/>
+
+  <!-- Map generation (disable add_boundary on large outdoor map) -->
+  <node pkg="map_generator" name="map_pub" type="map_pub" output="screen" args="$(find map_generator)/resource/$(arg map_model).pcd">
+      <param name="add_boundary" value="0" />
+      <param name="is_bridge" value="0" />
+      <param name="downsample_res" value="$(arg resolution)" />
+      <param name="map_offset_x" value="0.0" />
+      <param name="map_offset_y" value="0.0" />
+      <param name="map_offset_z" value="0.0" />
+  </node>
+
+  <!-- Interactive Human-in-the-Loop ROI manager (RViz 2D Pose Estimate -> /human_roi/polygon) -->
+  <node pkg="exploration_manager" name="roi_manager_node" type="roi_manager_node.py" output="screen">
+    <param name="frame_id" value="world"/>
+    <param name="vis_z" value="1.8"/>
+    <param name="min_close_dist" value="4.0"/>
+    <param name="drone_num" value="$(arg drone_num)"/>
+    <param name="odom_prefix" value="$(arg odom_prefix)"/>
+    <param name="grid_res" value="1.0"/>
+    <param name="max_ray_length" value="20.0"/>
+    <param name="label_scale" value="3.5"/>
+  </node>
+
+  <!-- Drone 1 -->
+  <group ns="quad_1" if="$(eval arg('drone_num') >= 1)">
+    <include file="$(find exploration_manager)/launch/single_drone_exploration.xml">
+      <arg name="drone_id" value="1"/>
+      <arg name="init_x" value="-37.0"/>
+      <arg name="init_y" value="5.0"/>
+      <arg name="init_z" value="1.25"/>
+      <arg name="init_yaw" value="0.0"/>
+      <arg name="resolution" value="$(arg resolution)"/>
+      <arg name="map_model" value="$(arg map_model)"/>
+      <arg name="drone_num" value="$(arg drone_num)"/>
+      <arg name="lidar_pitch" value="$(arg lidar_pitch)"/>
+      <arg name="simulation" default="true"/>
+      <arg name="use_gpu" value="$(arg use_gpu)"/>
+      <arg name="max_vel" value="$(arg max_vel)"/>
+      <arg name="max_acc" value="$(arg max_acc)"/>
+      <arg name="odom_prefix" value="$(arg odom_prefix)"/>
+      <arg name="sensor_pose_topic" value="$(arg sensor_pose_topic)"/>
+      <arg name="depth_topic" value="$(arg depth_topic)"/>
+      <arg name="cloud_topic" value="$(arg cloud_topic)"/>
+      <arg name="color_r" value="1.0"/>
+      <arg name="color_g" value="0.0"/>
+      <arg name="color_b" value="0.0"/>
+    </include>
+    <param name="exploration_node_1/partitioning/grid_size" value="25.0" type="double"/>
+    <param name="exploration_node_1/sdf_map/obstacles_inflation" value="0.35" type="double"/>
+    <param name="exploration_node_1/sdf_map/max_ray_length" value="20.0" type="double"/>
+    <param name="exploration_node_1/astar/resolution_astar" value="0.5" type="double"/>
+    <param name="exploration_node_1/frontier/cluster_min" value="10" type="int"/>
+    <param name="exploration_node_1/frontier/cluster_size_xy" value="6.0" type="double"/>
+    <param name="exploration_node_1/frontier/cluster_size_z" value="5.0" type="double"/>
+    <param name="exploration_node_1/frontier/min_visib_num" value="3" type="int"/>
+    <param name="exploration_node_1/frontier/candidate_rmin" value="1.0" type="double"/>
+    <param name="exploration_node_1/frontier/candidate_rmax" value="3.0" type="double"/>
+  </group>
+
+  <!-- Drone 2 -->
+  <group ns="quad_2" if="$(eval arg('drone_num') >= 2)">
+    <include file="$(find exploration_manager)/launch/single_drone_exploration.xml">
+      <arg name="drone_id" value="2"/>
+      <arg name="init_x" value="-33.0"/>
+      <arg name="init_y" value="5.0"/>
+      <arg name="init_z" value="1.25"/>
+      <arg name="init_yaw" value="0.0"/>
+      <arg name="resolution" value="$(arg resolution)"/>
+      <arg name="map_model" value="$(arg map_model)"/>
+      <arg name="drone_num" value="$(arg drone_num)"/>
+      <arg name="lidar_pitch" value="$(arg lidar_pitch)"/>
+      <arg name="simulation" default="true"/>
+      <arg name="use_gpu" value="$(arg use_gpu)"/>
+      <arg name="max_vel" value="$(arg max_vel)"/>
+      <arg name="max_acc" value="$(arg max_acc)"/>
+      <arg name="odom_prefix" value="$(arg odom_prefix)"/>
+      <arg name="sensor_pose_topic" value="$(arg sensor_pose_topic)"/>
+      <arg name="depth_topic" value="$(arg depth_topic)"/>
+      <arg name="cloud_topic" value="$(arg cloud_topic)"/>
+      <arg name="color_r" value="0.55"/>
+      <arg name="color_g" value="0.27"/>
+      <arg name="color_b" value="0.007"/>
+    </include>
+    <param name="exploration_node_2/partitioning/grid_size" value="25.0" type="double"/>
+    <param name="exploration_node_2/sdf_map/obstacles_inflation" value="0.35" type="double"/>
+    <param name="exploration_node_2/sdf_map/max_ray_length" value="20.0" type="double"/>
+    <param name="exploration_node_2/astar/resolution_astar" value="0.5" type="double"/>
+    <param name="exploration_node_2/frontier/cluster_min" value="10" type="int"/>
+    <param name="exploration_node_2/frontier/cluster_size_xy" value="6.0" type="double"/>
+    <param name="exploration_node_2/frontier/cluster_size_z" value="5.0" type="double"/>
+    <param name="exploration_node_2/frontier/min_visib_num" value="3" type="int"/>
+    <param name="exploration_node_2/frontier/candidate_rmin" value="1.0" type="double"/>
+    <param name="exploration_node_2/frontier/candidate_rmax" value="3.0" type="double"/>
+  </group>
+
+  <!-- Drone 3 -->
+  <group ns="quad_3" if="$(eval arg('drone_num') >= 3)">
+    <include file="$(find exploration_manager)/launch/single_drone_exploration.xml">
+      <arg name="drone_id" value="3"/>
+      <arg name="init_x" value="-35.0"/>
+      <arg name="init_y" value="3.0"/>
+      <arg name="init_z" value="1.25"/>
+      <arg name="init_yaw" value="0.0"/>
+      <arg name="resolution" value="$(arg resolution)"/>
+      <arg name="map_model" value="$(arg map_model)"/>
+      <arg name="drone_num" value="$(arg drone_num)"/>
+      <arg name="lidar_pitch" value="$(arg lidar_pitch)"/>
+      <arg name="simulation" default="true"/>
+      <arg name="use_gpu" value="$(arg use_gpu)"/>
+      <arg name="max_vel" value="$(arg max_vel)"/>
+      <arg name="max_acc" value="$(arg max_acc)"/>
+      <arg name="odom_prefix" value="$(arg odom_prefix)"/>
+      <arg name="sensor_pose_topic" value="$(arg sensor_pose_topic)"/>
+      <arg name="depth_topic" value="$(arg depth_topic)"/>
+      <arg name="cloud_topic" value="$(arg cloud_topic)"/>
+      <arg name="color_r" value="0.0"/>
+      <arg name="color_g" value="0.5"/>
+      <arg name="color_b" value="0.0"/>
+    </include>
+    <param name="exploration_node_3/partitioning/grid_size" value="25.0" type="double"/>
+    <param name="exploration_node_3/sdf_map/obstacles_inflation" value="0.35" type="double"/>
+    <param name="exploration_node_3/sdf_map/max_ray_length" value="20.0" type="double"/>
+    <param name="exploration_node_3/astar/resolution_astar" value="0.5" type="double"/>
+    <param name="exploration_node_3/frontier/cluster_min" value="10" type="int"/>
+    <param name="exploration_node_3/frontier/cluster_size_xy" value="6.0" type="double"/>
+    <param name="exploration_node_3/frontier/cluster_size_z" value="5.0" type="double"/>
+    <param name="exploration_node_3/frontier/min_visib_num" value="3" type="int"/>
+    <param name="exploration_node_3/frontier/candidate_rmin" value="1.0" type="double"/>
+    <param name="exploration_node_3/frontier/candidate_rmax" value="3.0" type="double"/>
+  </group>
+
+  <!-- Drone 4 -->
+  <group ns="quad_4" if="$(eval arg('drone_num') >= 4)">
+    <include file="$(find exploration_manager)/launch/single_drone_exploration.xml">
+      <arg name="drone_id" value="4"/>
+      <arg name="init_x" value="-35.0"/>
+      <arg name="init_y" value="7.0"/>
+      <arg name="init_z" value="1.25"/>
+      <arg name="init_yaw" value="0.0"/>
+      <arg name="resolution" value="$(arg resolution)"/>
+      <arg name="map_model" value="$(arg map_model)"/>
+      <arg name="drone_num" value="$(arg drone_num)"/>
+      <arg name="lidar_pitch" value="$(arg lidar_pitch)"/>
+      <arg name="simulation" default="true"/>
+      <arg name="use_gpu" value="$(arg use_gpu)"/>
+      <arg name="max_vel" value="$(arg max_vel)"/>
+      <arg name="max_acc" value="$(arg max_acc)"/>
+      <arg name="odom_prefix" value="$(arg odom_prefix)"/>
+      <arg name="sensor_pose_topic" value="$(arg sensor_pose_topic)"/>
+      <arg name="depth_topic" value="$(arg depth_topic)"/>
+      <arg name="cloud_topic" value="$(arg cloud_topic)"/>
+      <arg name="color_r" value="0.0"/>
+      <arg name="color_g" value="0.0"/>
+      <arg name="color_b" value="0.7"/>
+    </include>
+    <param name="exploration_node_4/partitioning/grid_size" value="25.0" type="double"/>
+    <param name="exploration_node_4/sdf_map/obstacles_inflation" value="0.35" type="double"/>
+    <param name="exploration_node_4/sdf_map/max_ray_length" value="20.0" type="double"/>
+    <param name="exploration_node_4/astar/resolution_astar" value="0.5" type="double"/>
+    <param name="exploration_node_4/frontier/cluster_min" value="10" type="int"/>
+    <param name="exploration_node_4/frontier/cluster_size_xy" value="6.0" type="double"/>
+    <param name="exploration_node_4/frontier/cluster_size_z" value="5.0" type="double"/>
+    <param name="exploration_node_4/frontier/min_visib_num" value="3" type="int"/>
+    <param name="exploration_node_4/frontier/candidate_rmin" value="1.0" type="double"/>
+    <param name="exploration_node_4/frontier/candidate_rmax" value="3.0" type="double"/>
+  </group>
+
+</launch>

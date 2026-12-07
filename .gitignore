@@ -1,2 +1,20 @@
 node_modules/
 .tools/
+
+# C2-Explorer build & runtime artifacts
+C2-Explorer/build/
+C2-Explorer/devel/
+C2-Explorer/.catkin_workspace
+C2-Explorer/assets/
+C2-Explorer/map/
+C2-Explorer/src/CMakeLists.txt
+C2-Explorer/src/swarm_exploration/utils/lkh_mtsp_solver/resource/*.atsp
+C2-Explorer/src/swarm_exploration/utils/lkh_mtsp_solver/resource/*.par
+C2-Explorer/src/swarm_exploration/utils/lkh_mtsp_solver/resource/*.tour
+C2-Explorer/src/swarm_exploration/utils/lkh_tsp_solver/resource/*.tsp
+C2-Explorer/src/swarm_exploration/utils/lkh_tsp_solver/resource/*.par
+C2-Explorer/src/swarm_exploration/utils/lkh_tsp_solver/resource/*.tour
+
+# Large local PCD maps (keep repo sample field-20261127.pcd)
+maps/*.pcd
+!maps/field-20261127.pcd
